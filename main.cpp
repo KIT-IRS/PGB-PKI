@@ -5,6 +5,7 @@
 #include <csignal>
 #include <atomic>
 #include <cstring>
+#include <cstdlib>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -31,15 +32,6 @@
 
 std::atomic<bool> g_running(true);
 void signalHandler(int) { g_running = false; }
-
-#pragma pack(push, 1)
-struct DiscoveryPacket {
-    uint32_t magic;
-    uint32_t sender_id;
-};
-#pragma pack(pop)
-
-#define DISCOVERY_MAGIC 0x50434844
 
 uint32_t get_local_ip() {
     uint32_t my_ip = 0;
@@ -68,69 +60,6 @@ uint32_t get_local_ip() {
     }
 #endif
     return my_ip;
-}
-
-void discovery_responder_thread(uint32_t my_id) {
-    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
-    int opt = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
-
-    sockaddr_in addr = {AF_INET, htons(DISCOVERY_PORT), {INADDR_ANY}};
-    if (bind(sock, (struct sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) return;
-
-    while (g_running) {
-        DiscoveryPacket incoming;
-        sockaddr_in client_addr;
-        socklen_t len = sizeof(client_addr);
-
-        int n = recvfrom(sock, (char*)&incoming, sizeof(incoming), 0, (struct sockaddr*)&client_addr, &len);
-
-        if (n == sizeof(DiscoveryPacket) && incoming.magic == DISCOVERY_MAGIC) {
-            if (incoming.sender_id != my_id) {
-                DiscoveryPacket reply = {DISCOVERY_MAGIC, my_id};
-                sendto(sock, (const char*)&reply, sizeof(reply), 0, (struct sockaddr*)&client_addr, len);
-            }
-        }
-    }
-    closesocket(sock);
-}
-
-uint32_t discover_neighbor_ip(uint32_t my_id) {
-    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
-    int broadcast_opt = 1;
-    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, (char*)&broadcast_opt, sizeof(broadcast_opt));
-
-    timeval tv = {0, 500000};
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (char*)&tv, sizeof(tv));
-
-    sockaddr_in b_addr = {AF_INET, htons(DISCOVERY_PORT)};
-    b_addr.sin_addr.s_addr = inet_addr("255.255.255.255");
-
-    DiscoveryPacket packet = {DISCOVERY_MAGIC, my_id};
-
-    uint32_t found_ip = 0;
-
-    sendto(sock, (char*)&packet, sizeof(packet), 0, (struct sockaddr*)&b_addr, sizeof(b_addr));
-
-    sockaddr_in resp_addr;
-    socklen_t resp_len = sizeof(resp_addr);
-    DiscoveryPacket recv_pkt;
-
-    int n = recvfrom(sock, (char*)&recv_pkt, sizeof(recv_pkt), 0, (struct sockaddr*)&resp_addr, &resp_len);
-
-    if (n == sizeof(DiscoveryPacket)) {
-        if (recv_pkt.magic == DISCOVERY_MAGIC) {
-            if (recv_pkt.sender_id != my_id) {
-                found_ip = resp_addr.sin_addr.s_addr;
-                std::cout << "[DISCOVERY] Real neighbor found at " << inet_ntoa(resp_addr.sin_addr) << std::endl;
-            } else {
-                std::cout << "[DISCOVERY] Loopback detected (my own ID " << my_id << "). Ignoring..." << std::endl;
-            }
-        }
-    }
-
-    closesocket(sock);
-    return found_ip;
 }
 
 void sendPacket(SOCKET sock, uint8_t type, const void* payload, uint32_t len) {
@@ -191,8 +120,6 @@ int main(int argc, char* argv[]) {
     WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
 
-    uint16_t discovery_port = 5001;
-    uint16_t fixed_port = 5000;
     uint32_t bootstrap_ip = 0;
 
     uint32_t my_ip = get_local_ip();
@@ -201,30 +128,73 @@ int main(int argc, char* argv[]) {
         my_ip = inet_addr("127.0.0.1");
     }
 
-    std::srand(std::time(0) ^ my_ip);
-    uint32_t my_discovery_id = std::rand();
-
-    std::thread responder(discovery_responder_thread, my_discovery_id);
-    responder.detach();
-
     std::srand(my_ip);
     std::this_thread::sleep_for(std::chrono::milliseconds(std::rand() % 2000));
 
     if (argc > 1) {
         bootstrap_ip = inet_addr(argv[1]);
-    } else {
-        std::cout << "[DISCOVERY] Searching for neighbors via Broadcast..." << std::endl;
-        bootstrap_ip = discover_neighbor_ip(my_discovery_id);
     }
 
     ChordNode node(my_ip, CHORD_PORT);
+    uint8_t rpc_buffer[4096];
 
-    if (bootstrap_ip == 0) {
-        std::cout << "[SYSTEM] No neighbor found. I am the first node (Master)." << std::endl;
-        const char* root_secret = "TRUST-ME-I-AM-ROOT";
-        node.setCertificate((uint8_t*)root_secret, strlen(root_secret) + 1);
+    const char* env_bootstrap = std::getenv("BOOTSTRAP_IP");
+
+    if (env_bootstrap) {
+        bootstrap_ip = inet_addr(env_bootstrap);
     } else {
-        std::cout << "[SYSTEM] Found neighbor at " << inet_ntoa(*(in_addr*)&bootstrap_ip) << std::endl;
+        std::cerr << "[ERROR] BOOTSTRAP_IP env var is missing!" << std::endl;
+        return 1;
+    }
+
+    if (my_ip == bootstrap_ip) {
+        std::cout << "==========================================" << std::endl;
+        std::cout << "   I AM THE BOOTSTRAP MASTER NODE" << std::endl;
+        std::cout << "==========================================" << std::endl;
+
+        const char* root_cert = "---INDUSTRY-ROOT-CERT-V1---";
+        node.setCertificate((uint8_t*)root_cert, strlen(root_cert) + 1);
+    }
+    else {
+        if (bootstrap_ip != 0 && bootstrap_ip != INADDR_NONE) {
+            std::cout << "[CLIENT] Attempting to join Bootstrap Node at " << env_bootstrap << "..." << std::endl;
+
+            bool joined = false;
+            while (g_running && !joined) {
+                NodeInfo target; target.ip = bootstrap_ip; target.port = CHORD_PORT;
+
+                FindSuccessorPayload req; req.target_id = node.getMyself().id;
+                PacketHeader res_hdr;
+
+                if (sendRpc(target, MSG_FIND_SUCCESSOR, &req, sizeof(req), &res_hdr, rpc_buffer, 4096)) {
+                    if (res_hdr.type == MSG_FIND_SUCCESSOR_RESPONSE) {
+                        NodeInfo suc = ((NodeInfoPayload*)rpc_buffer)->node;
+                        node.setSuccessor(suc);
+                        std::cout << "[JOIN] Successor set to " << inet_ntoa(*(in_addr*)&suc.ip) << std::endl;
+
+                        if (sendRpc(suc, MSG_GET_CERT, nullptr, 0, &res_hdr, rpc_buffer, 4096)) {
+                            if (res_hdr.type == MSG_CERT_RESPONSE) {
+                                CertPayload* cp = (CertPayload*)rpc_buffer;
+                                if (cp->cert_len > 0) {
+                                    node.setCertificate(cp->data, cp->cert_len);
+                                    std::cout << "[SECURITY] Certificate downloaded successfully!" << std::endl;
+                                } else {
+                                    std::cout << "[SECURITY] Warning, received empty certificate!" << std::endl;
+                                }
+                            }
+                        }
+                        joined = true;
+                    }
+                }
+
+                if (!joined) {
+                    std::cout << "[CLIENT] Bootstrap not ready, retrying in 2s..." << std::endl;
+                    std::this_thread::sleep_for(std::chrono::seconds(2));
+                }
+            }
+        } else {
+            std::cout << "[ERROR] No BOOTSTRAP_IP defined! I am lost." << std::endl;
+        }
     }
 
 
@@ -232,7 +202,7 @@ int main(int argc, char* argv[]) {
     sockaddr_in srv_addr;
     std::memset(&srv_addr, 0, sizeof(srv_addr));
     srv_addr.sin_family = AF_INET;
-    srv_addr.sin_port = htons(fixed_port);
+    srv_addr.sin_port = htons(CHORD_PORT);
     srv_addr.sin_addr.s_addr = INADDR_ANY;
 
     int opt = 1; setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
@@ -245,13 +215,14 @@ int main(int argc, char* argv[]) {
     fcntl(server_fd, F_SETFL, O_NONBLOCK);
 #endif
 
-    uint8_t rpc_buffer[4096];
     auto last_stabilize = std::chrono::steady_clock::now();
     auto last_join_attempt = std::chrono::steady_clock::now() - std::chrono::seconds(10);
 
     while (g_running) {
         fd_set readfds; FD_ZERO(&readfds); FD_SET(server_fd, &readfds);
         timeval tv = {0, 20000};
+
+        // --- HANDLE INCOMING MESSAGES ---
         if (select(server_fd + 1, &readfds, NULL, NULL, &tv) > 0) {
             sockaddr_in c_addr; socklen_t c_len = sizeof(c_addr);
             SOCKET client = accept(server_fd, (struct sockaddr*)&c_addr, &c_len);
@@ -307,37 +278,7 @@ int main(int argc, char* argv[]) {
 
         auto now = std::chrono::steady_clock::now();
 
-        // --- 2. JOIN LOGIC (IP BASED) ---
-        if (node.getSuccessor().ip == my_ip && (bootstrap_ip != 0 && bootstrap_ip != INADDR_NONE)) {
-            if (std::chrono::duration_cast<std::chrono::seconds>(now - last_join_attempt).count() > 2) {
-                NodeInfo target; target.ip = bootstrap_ip; target.port = fixed_port;
-                FindSuccessorPayload req; req.target_id = node.getMyself().id;
-                PacketHeader res_hdr;
-                if (sendRpc(target, MSG_FIND_SUCCESSOR, &req, sizeof(req), &res_hdr, rpc_buffer, 4096, 1000)) {
-                    if (res_hdr.type == MSG_FIND_SUCCESSOR_RESPONSE) {
-                        NodeInfo suc = ((NodeInfoPayload*)rpc_buffer)->node;
-                        node.setSuccessor(suc);
-                        std::cout << "[JOIN] Successor found: " << inet_ntoa(*(in_addr*)&suc.ip) << std::endl;
-
-                        if (sendRpc(suc, MSG_GET_CERT, nullptr, 0, &res_hdr, rpc_buffer, 4096, 500)) {
-                            if (res_hdr.type == MSG_CERT_RESPONSE) {
-                                CertPayload* cp = (CertPayload*)rpc_buffer;
-                                node.setCertificate(cp->data, cp->cert_len);
-
-                                if(cp->cert_len > 0) {
-                                    std::cout << "[SECURITY] Valid certificate received." << std::endl;
-                                } else {
-                                    std::cout << "[SECURITY] Warning! Empty certificate received!" << std::endl;
-                                }
-                            }
-                        }
-                    }
-                }
-                last_join_attempt = now;
-            }
-        }
-
-        // --- 3. STABILIZE LOGIC ---
+        // --- STABILIZE LOGIC ---
         if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stabilize).count() > 200) {
             NodeInfo suc = node.getSuccessor();
             if (suc.ip != my_ip) {
@@ -368,6 +309,5 @@ int main(int argc, char* argv[]) {
 #ifdef _WIN32
     WSACleanup();
 #endif
-    responder.join();
     return 0;
 }
