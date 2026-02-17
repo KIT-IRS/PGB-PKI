@@ -28,6 +28,6 @@ Designed for embedded systems, the core logic avoids heap allocation (no std::ve
 The demo is dockerized, so you can start the docker cluster with 10 nodes with a single command, simulating 10 PLCs.
 
 1. Clone the repository, `cd SOFIA`
-2. Run `docker compose up --build` to start the ring, observe the console output. One node should be the master node. If you want more or less nodes, just add `--scale sps=5` with the number of nodes you want.
-3. In a second terminal, run `python docker_ring_check.py START_IP NUM_NODES`, where `START_IP` is the IP of the first node in the docker network and `NUM_NODES` is the number of nodes you are expecting, default is 10. I.e. `python docker_ring_check.py 172.20.0.2 10`
-4. Check if all nodes point to a successor and the ring is closed.
+2. Run `docker compose up --build` to start the ring, observe the console output. One node should be the master node. IP Space is `10.20.0.0/16`, master node has IP `10.20.0.2`
+3. In a second terminal, run `python docker_ring_check.py START_IP NUM_NODES`, where `START_IP` is the IP of the first node in the docker network and `NUM_NODES` is the number of nodes you are expecting, default is 10. I.e. `python docker_ring_check.py 10.20.0.2 10`
+4. Check if all nodes point to a successor and the ring is closed. You can also observe the certificates being passed around to successors.
