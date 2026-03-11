@@ -19,6 +19,17 @@ services:
       replicas: 5
     networks:
       chord-net:
+  
+  observer:
+    image: python:3.11
+    container_name: chord-observer
+    working_dir: /work
+    volumes:
+      - ./:/work
+    command: ["sleep", "infinity"]
+    tty: true
+    networks:
+      chord-net:
 
 networks:
   chord-net:
