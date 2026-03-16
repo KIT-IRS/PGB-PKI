@@ -6,6 +6,8 @@ import sys
 MASTER_IP = "0.0.0.0"
 PORT = 5000
 
+MSG_PING = 0x01
+MSG_NOTIFY = 0x04
 MSG_GET_SUCLIST = 0x0A
 MSG_SUCLIST_RESP = 0x0B
 MSG_GET_CERT = 0x0C
@@ -62,10 +64,35 @@ def get_successor(ip):
     except:
         return None
 
+def get_node_id(ip):
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(1.0)
+        sock.connect((ip, PORT))
+
+        header = struct.pack('<B B I', 0xCC, MSG_PING, 0)
+        sock.sendall(header)
+
+        resp_hdr = sock.recv(6)
+        magic, msg_type, p_len = struct.unpack('<B B I', resp_hdr)
+
+        if msg_type == MSG_NOTIFY:
+            payload = sock.recv(p_len)
+
+            if len(payload) >= 20:
+                id_bytes = payload[:20]
+                tiny_id = id_bytes[19]
+
+                return tiny_id
+        sock.close()
+    except:
+        return None
+
+
 def walk_ring(start_ip, num_nodes):
     print(f"\n--- Starting Ring-Check & Cert-Audit at {start_ip} ---\n")
-    print(f"{'STEP':<5} | {'CURRENT IP':<15} | {'NEXT IP':<15}  | {'CERTIFICATE STATUS'}")
-    print("-" * 75)
+    print(f"{'STEP':<5} | {'CURRENT_ID':<5} | {'CURRENT IP':<15} | {'NEXT IP':<15}  | {'NEXT_ID':<5} | {'CERTIFICATE STATUS'}")
+    print("-" * 100)
 
     current_ip = start_ip
     visited = []
@@ -75,22 +102,26 @@ def walk_ring(start_ip, num_nodes):
 
         cert = get_certificate(current_ip)
 
+        current_id = get_node_id(current_ip)
+
         next_ip = get_successor(current_ip)
 
+        next_id = get_node_id(next_ip)
+
         cert_display = (cert[:30] + '..') if len(cert) > 30 else cert
-        print(f"{i+1:<5} | {current_ip:<15} -> {str(next_ip):<15} | {cert_display}")
+        print(f"{i+1:<5} | {current_id:<10} | {current_ip:<15} -> {str(next_ip):<15} | {next_id:<7} | {cert_display}")
 
         if not next_ip:
             print(f"\nCancel: Node {current_ip} is not responding.")
             return
 
         if next_ip == start_ip:
-            print("-" * 75)
+            print("-" * 100)
             print(f"Ring closed! Found {len(visited)} nodes.")
             return
 
         if next_ip in visited:
-            print("-" * 75)
+            print("-" * 100)
             print(f"Short circuit (Loop) found! Pointing to already found node {next_ip}.")
             return
 

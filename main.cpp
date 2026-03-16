@@ -398,9 +398,9 @@ int main(int argc, char* argv[]) {
                         sendPacket(client, MSG_CERT_RESPONSE, &resp, sizeof(uint32_t) + resp.cert_len);
                     }
                     else if (hdr.type == MSG_PING) {
-                        PacketHeader p_resp = hdr;
-						p_resp.payload_len = 0;
-                        send(client, (char*)&p_resp, sizeof(p_resp), 0);
+                        NodeInfoPayload me;
+                        me.node = node.getMyself();
+                        sendPacket(client, MSG_NOTIFY, &me, sizeof(me));
                     }
                 }
                 closesocket(client);
