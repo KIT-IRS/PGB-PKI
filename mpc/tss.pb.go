@@ -85,6 +85,7 @@ type SignRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	RequesterId     string                 `protobuf:"bytes,1,opt,name=requester_id,json=requesterId,proto3" json:"requester_id,omitempty"`
 	PublicKeyToSign []byte                 `protobuf:"bytes,2,opt,name=public_key_to_sign,json=publicKeyToSign,proto3" json:"public_key_to_sign,omitempty"`
+	CsrBytes        []byte                 `protobuf:"bytes,3,opt,name=csr_bytes,json=csrBytes,proto3" json:"csr_bytes,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -133,10 +134,20 @@ func (x *SignRequest) GetPublicKeyToSign() []byte {
 	return nil
 }
 
+func (x *SignRequest) GetCsrBytes() []byte {
+	if x != nil {
+		return x.CsrBytes
+	}
+	return nil
+}
+
 type SignResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SignatureR    []byte                 `protobuf:"bytes,1,opt,name=signature_r,json=signatureR,proto3" json:"signature_r,omitempty"`
 	SignatureS    []byte                 `protobuf:"bytes,2,opt,name=signature_s,json=signatureS,proto3" json:"signature_s,omitempty"`
+	FinalCert     []byte                 `protobuf:"bytes,3,opt,name=final_cert,json=finalCert,proto3" json:"final_cert,omitempty"`
+	CaPublicKeyX  []byte                 `protobuf:"bytes,4,opt,name=ca_public_key_x,json=caPublicKeyX,proto3" json:"ca_public_key_x,omitempty"`
+	CaPublicKeyY  []byte                 `protobuf:"bytes,5,opt,name=ca_public_key_y,json=caPublicKeyY,proto3" json:"ca_public_key_y,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -181,6 +192,27 @@ func (x *SignResponse) GetSignatureR() []byte {
 func (x *SignResponse) GetSignatureS() []byte {
 	if x != nil {
 		return x.SignatureS
+	}
+	return nil
+}
+
+func (x *SignResponse) GetFinalCert() []byte {
+	if x != nil {
+		return x.FinalCert
+	}
+	return nil
+}
+
+func (x *SignResponse) GetCaPublicKeyX() []byte {
+	if x != nil {
+		return x.CaPublicKeyX
+	}
+	return nil
+}
+
+func (x *SignResponse) GetCaPublicKeyY() []byte {
+	if x != nil {
+		return x.CaPublicKeyY
 	}
 	return nil
 }
@@ -307,15 +339,20 @@ const file_mpc_tss_proto_rawDesc = "" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12 \n" +
 	"\fdata_to_sign\x18\x02 \x01(\fR\n" +
 	"dataToSign\x12\"\n" +
-	"\fparticipants\x18\x03 \x03(\tR\fparticipants\"]\n" +
+	"\fparticipants\x18\x03 \x03(\tR\fparticipants\"z\n" +
 	"\vSignRequest\x12!\n" +
 	"\frequester_id\x18\x01 \x01(\tR\vrequesterId\x12+\n" +
-	"\x12public_key_to_sign\x18\x02 \x01(\fR\x0fpublicKeyToSign\"P\n" +
+	"\x12public_key_to_sign\x18\x02 \x01(\fR\x0fpublicKeyToSign\x12\x1b\n" +
+	"\tcsr_bytes\x18\x03 \x01(\fR\bcsrBytes\"\xbd\x01\n" +
 	"\fSignResponse\x12\x1f\n" +
 	"\vsignature_r\x18\x01 \x01(\fR\n" +
 	"signatureR\x12\x1f\n" +
 	"\vsignature_s\x18\x02 \x01(\fR\n" +
-	"signatureS\"\xa9\x01\n" +
+	"signatureS\x12\x1d\n" +
+	"\n" +
+	"final_cert\x18\x03 \x01(\fR\tfinalCert\x12%\n" +
+	"\x0fca_public_key_x\x18\x04 \x01(\fR\fcaPublicKeyX\x12%\n" +
+	"\x0fca_public_key_y\x18\x05 \x01(\fR\fcaPublicKeyY\"\xa9\x01\n" +
 	"\vWireMessage\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12!\n" +

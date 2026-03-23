@@ -11,7 +11,6 @@ import (
 )
 
 func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []*tss.PartyID, keyDerivation *keygen.LocalPartySaveData, dataToSign *big.Int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
-	// 1. Suche die ORIGINAL PartyIDs aus der DKG-Phase heraus
 	var signingParties []*tss.PartyID
 	var localParty *tss.PartyID
 
@@ -27,11 +26,9 @@ func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []
 		}
 	}
 
-	// WICHTIG: Die tss-lib braucht hier die SORTIERTEN IDs der Teilnehmer
 	sortedSigningParties := tss.SortPartyIDs(signingParties)
 	peerCtx := tss.NewPeerContext(sortedSigningParties)
 
-	// Threshold ist immer n-1 Teilnehmer der aktuellen Runde (bei uns 2)
 	params := tss.NewParameters(tss.S256(), peerCtx, localParty, len(sortedSigningParties), len(sortedSigningParties)-1)
 
 	outCh := make(chan tss.Message, len(sortedSigningParties))
