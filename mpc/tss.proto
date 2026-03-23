@@ -5,13 +5,32 @@ option go_package = "./mpc";
 
 service TssTransport {
   rpc SendTssMessage(WireMessage) returns (Ack);
+  rpc RequestSignature(SignRequest) returns (SignResponse);
+  rpc StartSigning(InternalSignRequest) returns (Ack); // New
+}
+
+message InternalSignRequest {
+  string session_id = 1;
+  bytes data_to_sign = 2;
+  repeated string participants = 3;
+}
+
+message SignRequest {
+  string requester_id = 1;
+  bytes public_key_to_sign = 2;
+}
+
+message SignResponse {
+  bytes signature_r = 1;
+  bytes signature_s = 2;
 }
 
 message WireMessage {
-  string routing_dest = 1;
-  bool is_broadcast = 2;
-  bytes payload = 3;
-  string from_node = 4;
+  string session_id = 1; // Added to distinguish rounds
+  string routing_dest = 2;
+  bool is_broadcast = 3;
+  bytes payload = 4;
+  string from_node = 5;
 }
 
 message Ack {}

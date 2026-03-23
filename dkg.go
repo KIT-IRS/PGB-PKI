@@ -8,7 +8,7 @@ import (
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
-func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, []*tss.PartyID) {
+func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *keygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
 	var unSortedParties tss.UnSortedPartyIDs
 	var localParty *tss.PartyID
 
@@ -38,12 +38,12 @@ func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendM
 		}
 	}()
 
-	go handleProtocolMessages(outCh, endCh, sendMsg)
+	go handleProtocolMessages(localNodeID, outCh, endCh, sendMsg, onFinished)
 
 	return party, sortedParties
 }
 
-func handleProtocolMessages(outCh <-chan tss.Message, endCh <-chan *keygen.LocalPartySaveData, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) {
+func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh <-chan *keygen.LocalPartySaveData, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *keygen.LocalPartySaveData)) {
 	for {
 		select {
 		case msg := <-outCh:
@@ -64,8 +64,25 @@ func handleProtocolMessages(outCh <-chan tss.Message, endCh <-chan *keygen.Local
 			}
 
 		case saveData := <-endCh:
-			log.Printf("DKG successfully completed!")
-			log.Printf("Global dCA Public Key (X): %x", saveData.ECDSAPub.X().Bytes())
+			log.Printf("[%s] DKG successfully completed!", localNodeID)
+
+			log.Printf("[%s] Public Key (X): %x", localNodeID, saveData.ECDSAPub.X().Bytes())
+			log.Printf("[%s] Public Key (Y): %x", localNodeID, saveData.ECDSAPub.Y().Bytes())
+
+			if saveData.Xi != nil {
+				log.Printf("[%s] DEBUG: Private share (Xi) exists. Share fingerprint: %x",
+					localNodeID, saveData.Xi.Text(16)[:8])
+			}
+
+			if saveData.PaillierSK != nil {
+				log.Printf("[%s] DEBUG: Paillier Secret Key present.", localNodeID)
+			}
+
+			log.Printf("[%s] DEBUG: Number of peer public shares stored: %d",
+				localNodeID, len(saveData.Ks))
+
+			onFinished(saveData)
+
 			return
 		}
 	}

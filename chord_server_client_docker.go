@@ -1,14 +1,19 @@
 package main
 
 import (
+	pb "chord-pki/mpc"
 	"context"
+	"crypto/sha256"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
 	"github.com/ollelogdahl/concord"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func main() {
@@ -60,25 +65,56 @@ func main() {
 		log.Printf("[%s] Successfully joined cluster at %s", nodeName, joinAddr)
 	}
 
-	allNodes := []string{"node1", "node2", "node3", "node4"}
-	threshold := 2
+	if nodeName == "node5" {
+		time.Sleep(30 * time.Second)
 
-	grpcServer, tssHandler := StartGrpcServer("8046")
-	defer grpcServer.GracefulStop()
-
-	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
-		if isBroadcast {
-			BroadcastMessage(allNodes, nodeName, wireBytes)
-		} else {
-			SendUnicastMessage(dest, nodeName, wireBytes, false)
+		conn, err := grpc.NewClient("node1:8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			log.Fatalf("Could not connect to dCA: %v", err)
 		}
+		defer conn.Close()
+
+		data := []byte("node5-public-key-placeholder")
+		digest := sha256.Sum256(data)
+
+		client := pb.NewTssTransportClient(conn)
+		resp, err := client.RequestSignature(context.Background(), &pb.SignRequest{
+			RequesterId:     nodeName,
+			PublicKeyToSign: digest[:],
+		})
+
+		if err != nil {
+			log.Printf("Signature request failed: %v", err)
+		} else {
+			log.Printf("Received signature from dCA: R=%x, S=%x", resp.SignatureR, resp.SignatureS)
+		}
+	} else {
+		allNodes := []string{"node1", "node2", "node3", "node4"}
+		threshold := 2
+
+		grpcServer, tssHandler := StartGrpcServer("8046")
+		defer grpcServer.GracefulStop()
+
+		sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
+			if isBroadcast {
+				BroadcastMessage(allNodes, nodeName, wireBytes, "")
+			} else {
+				SendUnicastMessage(dest, nodeName, wireBytes, false, "")
+			}
+		}
+
+		onDkgFinished := func(data *keygen.LocalPartySaveData) {
+			tssHandler.saveData = data
+			log.Printf("[%s] Local keyshare saved to gRPC handler", nodeName)
+		}
+
+		log.Printf("[%s] Bootstrapping dCA with %d nodes (Threshold: %d)", nodeName, len(allNodes), threshold)
+		party, sortedParties := InitializeDKG(nodeName, allNodes, threshold, sendMsg, onDkgFinished)
+
+		tssHandler.nodeName = nodeName
+		tssHandler.party = party
+		tssHandler.sortedParties = sortedParties
 	}
-
-	log.Printf("[%s] Bootstrapping dCA with %d nodes (Threshold: %d)", nodeName, len(allNodes), threshold)
-	party, sortedParties := InitializeDKG(nodeName, allNodes, threshold, sendMsg)
-
-	tssHandler.party = party
-	tssHandler.sortedParties = sortedParties
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)

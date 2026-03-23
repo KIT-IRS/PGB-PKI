@@ -19,7 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	TssTransport_SendTssMessage_FullMethodName = "/mpc.TssTransport/SendTssMessage"
+	TssTransport_SendTssMessage_FullMethodName   = "/mpc.TssTransport/SendTssMessage"
+	TssTransport_RequestSignature_FullMethodName = "/mpc.TssTransport/RequestSignature"
+	TssTransport_StartSigning_FullMethodName     = "/mpc.TssTransport/StartSigning"
 )
 
 // TssTransportClient is the client API for TssTransport service.
@@ -27,6 +29,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type TssTransportClient interface {
 	SendTssMessage(ctx context.Context, in *WireMessage, opts ...grpc.CallOption) (*Ack, error)
+	RequestSignature(ctx context.Context, in *SignRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	StartSigning(ctx context.Context, in *InternalSignRequest, opts ...grpc.CallOption) (*Ack, error)
 }
 
 type tssTransportClient struct {
@@ -47,11 +51,33 @@ func (c *tssTransportClient) SendTssMessage(ctx context.Context, in *WireMessage
 	return out, nil
 }
 
+func (c *tssTransportClient) RequestSignature(ctx context.Context, in *SignRequest, opts ...grpc.CallOption) (*SignResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignResponse)
+	err := c.cc.Invoke(ctx, TssTransport_RequestSignature_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tssTransportClient) StartSigning(ctx context.Context, in *InternalSignRequest, opts ...grpc.CallOption) (*Ack, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Ack)
+	err := c.cc.Invoke(ctx, TssTransport_StartSigning_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TssTransportServer is the server API for TssTransport service.
 // All implementations must embed UnimplementedTssTransportServer
 // for forward compatibility.
 type TssTransportServer interface {
 	SendTssMessage(context.Context, *WireMessage) (*Ack, error)
+	RequestSignature(context.Context, *SignRequest) (*SignResponse, error)
+	StartSigning(context.Context, *InternalSignRequest) (*Ack, error)
 	mustEmbedUnimplementedTssTransportServer()
 }
 
@@ -64,6 +90,12 @@ type UnimplementedTssTransportServer struct{}
 
 func (UnimplementedTssTransportServer) SendTssMessage(context.Context, *WireMessage) (*Ack, error) {
 	return nil, status.Error(codes.Unimplemented, "method SendTssMessage not implemented")
+}
+func (UnimplementedTssTransportServer) RequestSignature(context.Context, *SignRequest) (*SignResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RequestSignature not implemented")
+}
+func (UnimplementedTssTransportServer) StartSigning(context.Context, *InternalSignRequest) (*Ack, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartSigning not implemented")
 }
 func (UnimplementedTssTransportServer) mustEmbedUnimplementedTssTransportServer() {}
 func (UnimplementedTssTransportServer) testEmbeddedByValue()                      {}
@@ -104,6 +136,42 @@ func _TssTransport_SendTssMessage_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TssTransport_RequestSignature_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TssTransportServer).RequestSignature(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TssTransport_RequestSignature_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TssTransportServer).RequestSignature(ctx, req.(*SignRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TssTransport_StartSigning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InternalSignRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TssTransportServer).StartSigning(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TssTransport_StartSigning_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TssTransportServer).StartSigning(ctx, req.(*InternalSignRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TssTransport_ServiceDesc is the grpc.ServiceDesc for TssTransport service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -114,6 +182,14 @@ var TssTransport_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendTssMessage",
 			Handler:    _TssTransport_SendTssMessage_Handler,
+		},
+		{
+			MethodName: "RequestSignature",
+			Handler:    _TssTransport_RequestSignature_Handler,
+		},
+		{
+			MethodName: "StartSigning",
+			Handler:    _TssTransport_StartSigning_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/big"
 	"net"
 
 	pb "chord-pki/mpc"
 
+	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -17,6 +19,9 @@ type TssServer struct {
 	pb.UnimplementedTssTransportServer
 	party         tss.Party
 	sortedParties []*tss.PartyID
+	saveData      *keygen.LocalPartySaveData
+	activeSigning tss.Party // Current signing session
+	nodeName      string
 }
 
 func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
@@ -41,8 +46,19 @@ func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*p
 		return nil, err
 	}
 
+	var targetParty tss.Party
+	if msg.SessionId != "" {
+		targetParty = s.activeSigning
+	} else {
+		targetParty = s.party
+	}
+
+	if targetParty == nil {
+		return nil, fmt.Errorf("no active party found for session: %s", msg.SessionId)
+	}
+
 	go func() {
-		_, err := s.party.Update(parsedMsg)
+		_, err := targetParty.Update(parsedMsg)
 		if err != nil {
 			log.Printf("Error updating party: %v", err)
 		}
@@ -70,32 +86,102 @@ func StartGrpcServer(port string) (*grpc.Server, *TssServer) {
 	return s, tssServer
 }
 
-func BroadcastMessage(allNodes []string, localNode string, payload []byte) {
+func BroadcastMessage(allNodes []string, localNode string, payload []byte, sessionID string) {
 	for _, node := range allNodes {
 		if node == localNode {
 			continue
 		}
-		SendUnicastMessage(node, localNode, payload, true)
+		SendUnicastMessage(node, localNode, payload, true, sessionID)
 	}
 }
 
-func SendUnicastMessage(targetNode string, localNode string, payload []byte, isBroadcast bool) {
+func SendUnicastMessage(targetNode string, localNode string, payload []byte, isBroadcast bool, sessionID string) {
 	addr := fmt.Sprintf("%s:8046", targetNode)
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		log.Printf("Did not connect to %s: %v", targetNode, err)
+		log.Printf("Error connecting to %s: %v", targetNode, err)
 		return
 	}
 	defer conn.Close()
 
 	c := pb.NewTssTransportClient(conn)
 	_, err = c.SendTssMessage(context.Background(), &pb.WireMessage{
+		SessionId:   sessionID,
 		RoutingDest: targetNode,
 		IsBroadcast: isBroadcast,
 		Payload:     payload,
 		FromNode:    localNode,
 	})
 	if err != nil {
-		log.Printf("Could not send to %s: %v", targetNode, err)
+		log.Printf("Error sending to %s: %v", targetNode, err)
 	}
+}
+
+func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignRequest) (*pb.Ack, error) {
+	log.Printf("[%s] Internal start signal received for session %s", s.nodeName, req.SessionId)
+
+	dataToSign := new(big.Int).SetBytes(req.DataToSign)
+
+	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
+		if isBroadcast {
+			BroadcastMessage(req.Participants, s.nodeName, wireBytes, req.SessionId)
+		} else {
+			SendUnicastMessage(dest, s.nodeName, wireBytes, false, req.SessionId)
+		}
+	}
+
+	party, _ := InitializeSigning(s.nodeName, req.Participants, s.saveData, dataToSign, sendMsg)
+	s.activeSigning = party
+
+	return &pb.Ack{}, nil
+}
+
+func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
+	log.Printf("[%s] Coordinating signature for %s", s.nodeName, req.RequesterId)
+
+	sessionID := "session-" + req.RequesterId
+	participants := []string{"node1", "node2", "node3"} // Threshold t=2 needs 3 nodes
+	dataToSign := new(big.Int).SetBytes(req.PublicKeyToSign)
+
+	for _, p := range participants {
+		if p == s.nodeName {
+			continue
+		}
+		go func(target string) {
+			conn, err := grpc.NewClient(target+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				log.Printf("Failed to dial %s: %v", target, err)
+				return
+			}
+			defer conn.Close()
+			client := pb.NewTssTransportClient(conn)
+			_, err = client.StartSigning(context.Background(), &pb.InternalSignRequest{
+				SessionId:    sessionID,
+				DataToSign:   req.PublicKeyToSign,
+				Participants: participants,
+			})
+			if err != nil {
+				log.Printf("Failed to trigger StartSigning on %s: %v", target, err)
+			}
+		}(p)
+	}
+
+	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
+		if isBroadcast {
+			BroadcastMessage(participants, s.nodeName, wireBytes, sessionID)
+		} else {
+			SendUnicastMessage(dest, s.nodeName, wireBytes, false, sessionID)
+		}
+	}
+
+	party, endCh := InitializeSigning(s.nodeName, participants, s.saveData, dataToSign, sendMsg)
+	s.activeSigning = party
+
+	sigData := <-endCh
+	log.Printf("[%s] MPC Signing finished!", s.nodeName)
+
+	return &pb.SignResponse{
+		SignatureR: sigData.R,
+		SignatureS: sigData.S,
+	}, nil
 }

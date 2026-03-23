@@ -41,3 +41,14 @@ services:
       - JOIN_ADDR=node1:7946
     depends_on:
       - node1
+
+  node5: # The new node that wants to sign a certificate
+    build: .
+    environment:
+      - NODE_NAME=node5
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node5:7946
+      - JOIN_ADDR=node1:7946
+      - TSS_PORT=8046
+    depends_on:
+      - node1

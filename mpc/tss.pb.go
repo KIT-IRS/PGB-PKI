@@ -21,19 +21,184 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type InternalSignRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	DataToSign    []byte                 `protobuf:"bytes,2,opt,name=data_to_sign,json=dataToSign,proto3" json:"data_to_sign,omitempty"`
+	Participants  []string               `protobuf:"bytes,3,rep,name=participants,proto3" json:"participants,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InternalSignRequest) Reset() {
+	*x = InternalSignRequest{}
+	mi := &file_mpc_tss_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InternalSignRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InternalSignRequest) ProtoMessage() {}
+
+func (x *InternalSignRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_mpc_tss_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InternalSignRequest.ProtoReflect.Descriptor instead.
+func (*InternalSignRequest) Descriptor() ([]byte, []int) {
+	return file_mpc_tss_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *InternalSignRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *InternalSignRequest) GetDataToSign() []byte {
+	if x != nil {
+		return x.DataToSign
+	}
+	return nil
+}
+
+func (x *InternalSignRequest) GetParticipants() []string {
+	if x != nil {
+		return x.Participants
+	}
+	return nil
+}
+
+type SignRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	RequesterId     string                 `protobuf:"bytes,1,opt,name=requester_id,json=requesterId,proto3" json:"requester_id,omitempty"`
+	PublicKeyToSign []byte                 `protobuf:"bytes,2,opt,name=public_key_to_sign,json=publicKeyToSign,proto3" json:"public_key_to_sign,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SignRequest) Reset() {
+	*x = SignRequest{}
+	mi := &file_mpc_tss_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignRequest) ProtoMessage() {}
+
+func (x *SignRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_mpc_tss_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignRequest.ProtoReflect.Descriptor instead.
+func (*SignRequest) Descriptor() ([]byte, []int) {
+	return file_mpc_tss_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *SignRequest) GetRequesterId() string {
+	if x != nil {
+		return x.RequesterId
+	}
+	return ""
+}
+
+func (x *SignRequest) GetPublicKeyToSign() []byte {
+	if x != nil {
+		return x.PublicKeyToSign
+	}
+	return nil
+}
+
+type SignResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SignatureR    []byte                 `protobuf:"bytes,1,opt,name=signature_r,json=signatureR,proto3" json:"signature_r,omitempty"`
+	SignatureS    []byte                 `protobuf:"bytes,2,opt,name=signature_s,json=signatureS,proto3" json:"signature_s,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignResponse) Reset() {
+	*x = SignResponse{}
+	mi := &file_mpc_tss_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignResponse) ProtoMessage() {}
+
+func (x *SignResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_mpc_tss_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignResponse.ProtoReflect.Descriptor instead.
+func (*SignResponse) Descriptor() ([]byte, []int) {
+	return file_mpc_tss_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SignResponse) GetSignatureR() []byte {
+	if x != nil {
+		return x.SignatureR
+	}
+	return nil
+}
+
+func (x *SignResponse) GetSignatureS() []byte {
+	if x != nil {
+		return x.SignatureS
+	}
+	return nil
+}
+
 type WireMessage struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	RoutingDest   string                 `protobuf:"bytes,1,opt,name=routing_dest,json=routingDest,proto3" json:"routing_dest,omitempty"`
-	IsBroadcast   bool                   `protobuf:"varint,2,opt,name=is_broadcast,json=isBroadcast,proto3" json:"is_broadcast,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
-	FromNode      string                 `protobuf:"bytes,4,opt,name=from_node,json=fromNode,proto3" json:"from_node,omitempty"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // Added to distinguish rounds
+	RoutingDest   string                 `protobuf:"bytes,2,opt,name=routing_dest,json=routingDest,proto3" json:"routing_dest,omitempty"`
+	IsBroadcast   bool                   `protobuf:"varint,3,opt,name=is_broadcast,json=isBroadcast,proto3" json:"is_broadcast,omitempty"`
+	Payload       []byte                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	FromNode      string                 `protobuf:"bytes,5,opt,name=from_node,json=fromNode,proto3" json:"from_node,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WireMessage) Reset() {
 	*x = WireMessage{}
-	mi := &file_mpc_tss_proto_msgTypes[0]
+	mi := &file_mpc_tss_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -45,7 +210,7 @@ func (x *WireMessage) String() string {
 func (*WireMessage) ProtoMessage() {}
 
 func (x *WireMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_mpc_tss_proto_msgTypes[0]
+	mi := &file_mpc_tss_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -58,7 +223,14 @@ func (x *WireMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WireMessage.ProtoReflect.Descriptor instead.
 func (*WireMessage) Descriptor() ([]byte, []int) {
-	return file_mpc_tss_proto_rawDescGZIP(), []int{0}
+	return file_mpc_tss_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *WireMessage) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
 }
 
 func (x *WireMessage) GetRoutingDest() string {
@@ -97,7 +269,7 @@ type Ack struct {
 
 func (x *Ack) Reset() {
 	*x = Ack{}
-	mi := &file_mpc_tss_proto_msgTypes[1]
+	mi := &file_mpc_tss_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -109,7 +281,7 @@ func (x *Ack) String() string {
 func (*Ack) ProtoMessage() {}
 
 func (x *Ack) ProtoReflect() protoreflect.Message {
-	mi := &file_mpc_tss_proto_msgTypes[1]
+	mi := &file_mpc_tss_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -122,22 +294,40 @@ func (x *Ack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ack.ProtoReflect.Descriptor instead.
 func (*Ack) Descriptor() ([]byte, []int) {
-	return file_mpc_tss_proto_rawDescGZIP(), []int{1}
+	return file_mpc_tss_proto_rawDescGZIP(), []int{4}
 }
 
 var File_mpc_tss_proto protoreflect.FileDescriptor
 
 const file_mpc_tss_proto_rawDesc = "" +
 	"\n" +
-	"\rmpc/tss.proto\x12\x03mpc\"\x8a\x01\n" +
-	"\vWireMessage\x12!\n" +
-	"\frouting_dest\x18\x01 \x01(\tR\vroutingDest\x12!\n" +
-	"\fis_broadcast\x18\x02 \x01(\bR\visBroadcast\x12\x18\n" +
-	"\apayload\x18\x03 \x01(\fR\apayload\x12\x1b\n" +
-	"\tfrom_node\x18\x04 \x01(\tR\bfromNode\"\x05\n" +
-	"\x03Ack2<\n" +
+	"\rmpc/tss.proto\x12\x03mpc\"z\n" +
+	"\x13InternalSignRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12 \n" +
+	"\fdata_to_sign\x18\x02 \x01(\fR\n" +
+	"dataToSign\x12\"\n" +
+	"\fparticipants\x18\x03 \x03(\tR\fparticipants\"]\n" +
+	"\vSignRequest\x12!\n" +
+	"\frequester_id\x18\x01 \x01(\tR\vrequesterId\x12+\n" +
+	"\x12public_key_to_sign\x18\x02 \x01(\fR\x0fpublicKeyToSign\"P\n" +
+	"\fSignResponse\x12\x1f\n" +
+	"\vsignature_r\x18\x01 \x01(\fR\n" +
+	"signatureR\x12\x1f\n" +
+	"\vsignature_s\x18\x02 \x01(\fR\n" +
+	"signatureS\"\xa9\x01\n" +
+	"\vWireMessage\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12!\n" +
+	"\frouting_dest\x18\x02 \x01(\tR\vroutingDest\x12!\n" +
+	"\fis_broadcast\x18\x03 \x01(\bR\visBroadcast\x12\x18\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\x12\x1b\n" +
+	"\tfrom_node\x18\x05 \x01(\tR\bfromNode\"\x05\n" +
+	"\x03Ack2\xa9\x01\n" +
 	"\fTssTransport\x12,\n" +
-	"\x0eSendTssMessage\x12\x10.mpc.WireMessage\x1a\b.mpc.AckB\aZ\x05./mpcb\x06proto3"
+	"\x0eSendTssMessage\x12\x10.mpc.WireMessage\x1a\b.mpc.Ack\x127\n" +
+	"\x10RequestSignature\x12\x10.mpc.SignRequest\x1a\x11.mpc.SignResponse\x122\n" +
+	"\fStartSigning\x12\x18.mpc.InternalSignRequest\x1a\b.mpc.AckB\aZ\x05./mpcb\x06proto3"
 
 var (
 	file_mpc_tss_proto_rawDescOnce sync.Once
@@ -151,16 +341,23 @@ func file_mpc_tss_proto_rawDescGZIP() []byte {
 	return file_mpc_tss_proto_rawDescData
 }
 
-var file_mpc_tss_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_mpc_tss_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_mpc_tss_proto_goTypes = []any{
-	(*WireMessage)(nil), // 0: mpc.WireMessage
-	(*Ack)(nil),         // 1: mpc.Ack
+	(*InternalSignRequest)(nil), // 0: mpc.InternalSignRequest
+	(*SignRequest)(nil),         // 1: mpc.SignRequest
+	(*SignResponse)(nil),        // 2: mpc.SignResponse
+	(*WireMessage)(nil),         // 3: mpc.WireMessage
+	(*Ack)(nil),                 // 4: mpc.Ack
 }
 var file_mpc_tss_proto_depIdxs = []int32{
-	0, // 0: mpc.TssTransport.SendTssMessage:input_type -> mpc.WireMessage
-	1, // 1: mpc.TssTransport.SendTssMessage:output_type -> mpc.Ack
-	1, // [1:2] is the sub-list for method output_type
-	0, // [0:1] is the sub-list for method input_type
+	3, // 0: mpc.TssTransport.SendTssMessage:input_type -> mpc.WireMessage
+	1, // 1: mpc.TssTransport.RequestSignature:input_type -> mpc.SignRequest
+	0, // 2: mpc.TssTransport.StartSigning:input_type -> mpc.InternalSignRequest
+	4, // 3: mpc.TssTransport.SendTssMessage:output_type -> mpc.Ack
+	2, // 4: mpc.TssTransport.RequestSignature:output_type -> mpc.SignResponse
+	4, // 5: mpc.TssTransport.StartSigning:output_type -> mpc.Ack
+	3, // [3:6] is the sub-list for method output_type
+	0, // [0:3] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -177,7 +374,7 @@ func file_mpc_tss_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mpc_tss_proto_rawDesc), len(file_mpc_tss_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
