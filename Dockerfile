@@ -1,17 +1,17 @@
-FROM ubuntu:22.04
-
-RUN apt-get update && apt-get install -y \
-    g++ \
-    cmake \
-    make \
-    iputils-ping \
-    iproute2 \
-    && rm -rf /var/lib/apt/lists/*
-
+FROM golang:1.25-alpine AS builder
 WORKDIR /app
 
+COPY go.mod go.sum ./
+RUN go mod download
+
 COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -o /app/p2p-node .
 
-RUN mkdir -p build && cd build && cmake .. && make
+FROM alpine:latest
+WORKDIR /root/
 
-ENTRYPOINT ["./build/chord_node"]
+COPY --from=builder /app/p2p-node .
+
+RUN chmod +x ./p2p-node
+
+ENTRYPOINT ["./p2p-node"]

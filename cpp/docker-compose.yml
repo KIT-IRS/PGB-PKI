@@ -1,0 +1,39 @@
+services:
+  sps-bootstrap:
+    build: .
+    container_name: sps-bootstrap
+    environment:
+      - BOOTSTRAP_IP=10.20.0.2
+    networks:
+      chord-net:
+        ipv4_address: 10.20.0.2
+
+  sps-node:
+    build: .
+    depends_on:
+      - sps-bootstrap
+    environment:
+      - BOOTSTRAP_IP=10.20.0.2
+      - IS_MASTER=false
+    deploy:
+      replicas: 5
+    networks:
+      chord-net:
+  
+  observer:
+    image: python:3.11
+    container_name: chord-observer
+    working_dir: /work
+    volumes:
+      - ./:/work
+    command: ["sleep", "infinity"]
+    tty: true
+    networks:
+      chord-net:
+
+networks:
+  chord-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.20.0.0/16
