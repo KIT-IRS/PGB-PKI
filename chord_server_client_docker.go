@@ -81,7 +81,7 @@ func main() {
 		subj := pkix.Name{
 			CommonName:         "node5.chord-pki.cluster",
 			Country:            []string{"DE"},
-			Province:           []string{"Baden-Württemberg"},
+			Province:           []string{"Baden-Wuerttemberg"},
 			Locality:           []string{"University-Town"},
 			Organization:       []string{"Chord-PKI Research"},
 			OrganizationalUnit: []string{"Node-Identity"},
