@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package mpc;
+option go_package = "./mpc";
+
+service TssTransport {
+  rpc SendTssMessage(WireMessage) returns (Ack);
+}
+
+message WireMessage {
+  string routing_dest = 1;
+  bool is_broadcast = 2;
+  bytes payload = 3;
+  string from_node = 4;
+}
+
+message Ack {}

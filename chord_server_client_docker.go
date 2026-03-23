@@ -60,6 +60,26 @@ func main() {
 		log.Printf("[%s] Successfully joined cluster at %s", nodeName, joinAddr)
 	}
 
+	allNodes := []string{"node1", "node2", "node3", "node4"}
+	threshold := 2
+
+	grpcServer, tssHandler := StartGrpcServer("8046")
+	defer grpcServer.GracefulStop()
+
+	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
+		if isBroadcast {
+			BroadcastMessage(allNodes, nodeName, wireBytes)
+		} else {
+			SendUnicastMessage(dest, nodeName, wireBytes, false)
+		}
+	}
+
+	log.Printf("[%s] Bootstrapping dCA with %d nodes (Threshold: %d)", nodeName, len(allNodes), threshold)
+	party, sortedParties := InitializeDKG(nodeName, allNodes, threshold, sendMsg)
+
+	tssHandler.party = party
+	tssHandler.sortedParties = sortedParties
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	<-sigChan

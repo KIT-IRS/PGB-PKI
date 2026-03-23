@@ -5,7 +5,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /app/p2p-node chord_server_client_docker.go
+RUN CGO_ENABLED=0 GOOS=linux go build -o /app/p2p-node .
 
 FROM alpine:latest
 WORKDIR /root/
