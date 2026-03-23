@@ -93,6 +93,8 @@ func main() {
 		threshold := 2
 
 		grpcServer, tssHandler := StartGrpcServer("8046")
+		tssHandler.chordNode = node
+		tssHandler.nodeName = nodeName
 		defer grpcServer.GracefulStop()
 
 		sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {

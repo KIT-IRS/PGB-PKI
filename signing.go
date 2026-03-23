@@ -10,24 +10,31 @@ import (
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
-func InitializeSigning(localNodeID string, subsetNodeIDs []string, keyDerivation *keygen.LocalPartySaveData, dataToSign *big.Int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
-	var unSortedParties tss.UnSortedPartyIDs
+func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []*tss.PartyID, keyDerivation *keygen.LocalPartySaveData, dataToSign *big.Int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
+	// 1. Suche die ORIGINAL PartyIDs aus der DKG-Phase heraus
+	var signingParties []*tss.PartyID
 	var localParty *tss.PartyID
 
 	for _, id := range subsetNodeIDs {
-		key := new(big.Int).SetBytes([]byte(id))
-		party := tss.NewPartyID(id, id, key)
-		unSortedParties = append(unSortedParties, party)
-		if id == localNodeID {
-			localParty = party
+		for _, originalParty := range allParties {
+			if originalParty.Id == id {
+				signingParties = append(signingParties, originalParty)
+				if id == localNodeID {
+					localParty = originalParty
+				}
+				break
+			}
 		}
 	}
 
-	sortedParties := tss.SortPartyIDs(unSortedParties)
-	peerCtx := tss.NewPeerContext(sortedParties)
-	params := tss.NewParameters(tss.S256(), peerCtx, localParty, len(sortedParties), len(sortedParties)-1)
+	// WICHTIG: Die tss-lib braucht hier die SORTIERTEN IDs der Teilnehmer
+	sortedSigningParties := tss.SortPartyIDs(signingParties)
+	peerCtx := tss.NewPeerContext(sortedSigningParties)
 
-	outCh := make(chan tss.Message, len(sortedParties))
+	// Threshold ist immer n-1 Teilnehmer der aktuellen Runde (bei uns 2)
+	params := tss.NewParameters(tss.S256(), peerCtx, localParty, len(sortedSigningParties), len(sortedSigningParties)-1)
+
+	outCh := make(chan tss.Message, len(sortedSigningParties))
 	endCh := make(chan *common.SignatureData, 1)
 
 	party := signing.NewLocalParty(dataToSign, params, *keyDerivation, outCh, endCh)

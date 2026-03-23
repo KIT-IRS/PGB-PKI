@@ -11,6 +11,7 @@ import (
 
 	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
 	"github.com/bnb-chain/tss-lib/v2/tss"
+	"github.com/ollelogdahl/concord"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -22,6 +23,7 @@ type TssServer struct {
 	saveData      *keygen.LocalPartySaveData
 	activeSigning tss.Party // Current signing session
 	nodeName      string
+	chordNode     *concord.Concord
 }
 
 func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
@@ -130,7 +132,7 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 		}
 	}
 
-	party, _ := InitializeSigning(s.nodeName, req.Participants, s.saveData, dataToSign, sendMsg)
+	party, _ := InitializeSigning(s.nodeName, req.Participants, s.sortedParties, s.saveData, dataToSign, sendMsg)
 	s.activeSigning = party
 
 	return &pb.Ack{}, nil
@@ -139,8 +141,21 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
 	log.Printf("[%s] Coordinating signature for %s", s.nodeName, req.RequesterId)
 
+	successors := s.chordNode.Successors()
+
+	participants := []string{s.nodeName}
+	for _, succ := range successors {
+		if len(participants) < 3 {
+			participants = append(participants, succ.Name)
+		}
+	}
+
+	if len(participants) < 3 {
+		return nil, fmt.Errorf("not enough nodes in Chord ring to reach threshold (need 3, have %d)", len(participants))
+	}
+
+	log.Printf("[%s] Selected dynamic quorum: %v", s.nodeName, participants)
 	sessionID := "session-" + req.RequesterId
-	participants := []string{"node1", "node2", "node3"} // Threshold t=2 needs 3 nodes
 	dataToSign := new(big.Int).SetBytes(req.PublicKeyToSign)
 
 	for _, p := range participants {
@@ -174,7 +189,7 @@ func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (
 		}
 	}
 
-	party, endCh := InitializeSigning(s.nodeName, participants, s.saveData, dataToSign, sendMsg)
+	party, endCh := InitializeSigning(s.nodeName, participants, s.sortedParties, s.saveData, dataToSign, sendMsg)
 	s.activeSigning = party
 
 	sigData := <-endCh
