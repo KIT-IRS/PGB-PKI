@@ -1,28 +1,54 @@
+version: '3.8'
+
 services:
-  sps-bootstrap:
+  node1:
     build: .
-    container_name: sps-bootstrap
     environment:
-      - BOOTSTRAP_IP=10.20.0.2
-    networks:
-      chord-net:
-        ipv4_address: 10.20.0.2
+      - NODE_NAME=node1
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node1:7946
+      - JOIN_ADDR=
+    ports:
+      - "7946:7946"
 
-  sps-node:
+  node2:
     build: .
+    environment:
+      - NODE_NAME=node2
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node2:7946
+      - JOIN_ADDR=node1:7946
     depends_on:
-      - sps-bootstrap
-    environment:
-      - BOOTSTRAP_IP=10.20.0.2
-      - IS_MASTER=false
-    deploy:
-      replicas: 5
-    networks:
-      chord-net:
+      - node1
 
-networks:
-  chord-net:
-    driver: bridge
-    ipam:
-      config:
-        - subnet: 10.20.0.0/16
+  node3:
+    build: .
+    environment:
+      - NODE_NAME=node3
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node3:7946
+      - JOIN_ADDR=node1:7946
+    depends_on:
+      - node1
+
+
+  node4:
+    build: .
+    environment:
+      - NODE_NAME=node4
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node4:7946
+      - JOIN_ADDR=node1:7946
+    depends_on:
+      - node1
+
+  node5: # The new node that wants to sign a certificate
+    build: .
+    environment:
+      - NODE_NAME=node5
+      - BIND_ADDR=0.0.0.0:7946
+      - ADV_ADDR=node5:7946
+      - JOIN_ADDR=node1:7946
+      - TSS_PORT=8046
+    depends_on:
+      - node1

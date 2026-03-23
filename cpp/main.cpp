@@ -148,13 +148,10 @@ bool sendRpc(NodeInfo target, uint8_t type, const void* payload, uint32_t len, P
     SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock == INVALID_SOCKET) return false;
 
-    // Set Socket Timeout for Windows and UNIX
 #ifdef _WIN32
-    DWORD timeout = timeout_ms;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+    u_long mode = 1; ioctlsocket(sock, FIONBIO, &mode);
 #else
-    struct timeval tv; tv.tv_sec = timeout_ms / 1000; tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    fcntl(sock, F_SETFL, O_NONBLOCK);
 #endif
 
     sockaddr_in addr;
@@ -163,31 +160,52 @@ bool sendRpc(NodeInfo target, uint8_t type, const void* payload, uint32_t len, P
     addr.sin_addr.s_addr = target.ip;
     addr.sin_port = htons(target.port);
 
-    // 1. Connect
-    if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
-        // 2. Send Request
-        sendPacket(sock, type, payload, len);
+	connect(sock, (struct sockaddr*)&addr, sizeof(addr));
 
-        // 3. Receive Response (if caller expects one)
-        if (out_hdr) {
-            if (recv(sock, (char*)out_hdr, sizeof(PacketHeader), 0) == sizeof(PacketHeader)) {
-                // If response has payload, read it
-                if (out_hdr->payload_len > 0 && out_buffer) {
-                    uint32_t to_read = std::min(out_hdr->payload_len, max_buffer_len);
-                    uint32_t received = 0;
+	fd_set writefds; FD_ZERO(&writefds); FD_SET(sock, &writefds);
+    timeval tv_conn; tv_conn.tv_sec = 0; tv_conn.tv_usec = timeout_ms * 1000;
 
-                    // Loop to ensure full payload is received
-                    while (received < to_read) {
-                        int r = recv(sock, (char*)out_buffer + received, to_read - received, 0);
-                        if (r <= 0) break;
-                        received += r;
-                    }
+	if (select(sock + 1, NULL, &writefds, NULL, &tv_conn) <= 0) {
+        closesocket(sock);
+        return false;
+    }
+
+#ifdef _WIN32
+    mode = 0; ioctlsocket(sock, FIONBIO, &mode);
+#else
+    fcntl(sock, F_SETFL, 0);
+#endif
+
+#ifdef _WIN32
+    DWORD timeout = timeout_ms;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+#else
+    struct timeval tv; tv.tv_sec = 0; tv.tv_usec = timeout_ms * 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+#endif
+
+    // 1. Send Request
+    sendPacket(sock, type, payload, len);
+
+    // 2. Receive Response (if caller expects one)
+    if (out_hdr) {
+        if (recv(sock, (char*)out_hdr, sizeof(PacketHeader), 0) == sizeof(PacketHeader)) {
+            // If response has payload, read it
+            if (out_hdr->payload_len > 0 && out_buffer) {
+                uint32_t to_read = std::min(out_hdr->payload_len, max_buffer_len);
+                uint32_t received = 0;
+
+                // Loop to ensure full payload is received
+                while (received < to_read) {
+                    int r = recv(sock, (char*)out_buffer + received, to_read - received, 0);
+                    if (r <= 0) break;
+                    received += r;
                 }
-                closesocket(sock); return true; // Success with response
             }
-        } else {
-            closesocket(sock); return true; // Send only success
+            closesocket(sock); return true; // Success with response
         }
+    } else {
+        closesocket(sock); return true; // Send only success
     }
     closesocket(sock); return false; // Connection failed
 }
@@ -212,6 +230,8 @@ int main(int argc, char* argv[]) {
         std::cerr << "[ERROR] Could not determine local IP. Loopback fallback." << std::endl;
         my_ip = inet_addr("127.0.0.1");
     }
+
+	std::cout << "[CLIENT] Starting up on IP: " << inet_ntoa(*(in_addr*)&my_ip)<< std::endl;
 
     // Random sleep to prevent all nodes from starting exactly at the same time, can be removed for production use
     // TODO: Remove random sleep on startup
@@ -357,7 +377,8 @@ int main(int argc, char* argv[]) {
                             sendPacket(client, MSG_GET_PREDECESSOR_RESPONSE, &resp, sizeof(resp));
                         } else {
                             // Send empty payload if no predecessor exists
-                            PacketHeader err = hdr; err.payload_len = 0;
+                            PacketHeader err = hdr;
+							err.payload_len = 0;
                             send(client, (char*)&err, sizeof(err), 0);
                         }
                     }
@@ -377,8 +398,9 @@ int main(int argc, char* argv[]) {
                         sendPacket(client, MSG_CERT_RESPONSE, &resp, sizeof(uint32_t) + resp.cert_len);
                     }
                     else if (hdr.type == MSG_PING) {
-                        PacketHeader p_resp = hdr; p_resp.payload_len = 0;
-                        send(client, (char*)&p_resp, sizeof(p_resp), 0);
+                        NodeInfoPayload me;
+                        me.node = node.getMyself();
+                        sendPacket(client, MSG_NOTIFY, &me, sizeof(me));
                     }
                 }
                 closesocket(client);
@@ -388,9 +410,9 @@ int main(int argc, char* argv[]) {
         auto now = std::chrono::steady_clock::now();
 
         // --- STABILIZE LOGIC ---
-        // Runs every 200ms to maintain the Ring Topology
+        // Runs every 1000ms to maintain the Ring Topology
         // Maybe this can be slowed down?
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stabilize).count() > 200) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stabilize).count() > 500) {
             NodeInfo suc = node.getSuccessor();
 
             // If I am not alone in the ring
@@ -424,6 +446,21 @@ int main(int argc, char* argv[]) {
                 node.setSuccessor(node.getPredecessor());
             }
             last_stabilize = now;
+        }
+
+		// --- CHECK PREDECESSOR LOGIC ---
+        static auto last_check_pred = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_check_pred).count() > 1000) {
+            if (node.hasPredecessor()) {
+                NodeInfo pred = node.getPredecessor();
+                PacketHeader h;
+
+                if (!sendRpc(pred, MSG_PING, nullptr, 0, &h, nullptr, 0, 100)) {
+                    std::cout << "[CHECK] Predecessor " << (int)pred.id.toTinyID() << " is dead. Clearing." << std::endl;
+                    node.invalidatePredecessor();
+                }
+            }
+            last_check_pred = now;
         }
     }
 
