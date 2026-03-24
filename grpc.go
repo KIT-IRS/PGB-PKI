@@ -2,89 +2,105 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"math/big"
+	mrand "math/rand"
 	"net"
+	"os"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	pb "chord-pki/mpc"
 
-	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
+	"github.com/agl/ed25519/edwards25519"
+	"github.com/bnb-chain/tss-lib/v2/common"
+	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 	"github.com/ollelogdahl/concord"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+const (
+	controlSessionRegister           = "control:register"
+	controlSessionStartKeygenRequest = "control:start-keygen-request"
+	controlSessionStartKeygen        = "control:start-keygen"
+	controlSessionInstallRoot        = "control:install-root"
+	controlSessionLockBootstrap      = "control:lock-bootstrap"
+)
+
+type controlMessage struct {
+	NodeName     string   `json:"node_name,omitempty"`
+	Address      string   `json:"address,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	Participants []string `json:"participants,omitempty"`
+	Threshold    int      `json:"threshold,omitempty"`
+	RootCertDER  []byte   `json:"root_cert_der,omitempty"`
+}
+
 type TssServer struct {
 	pb.UnimplementedTssTransportServer
+
+	nodeName      string
+	bootstrapNode string
+	isBootstrap   bool
+	chordNode     *concord.Concord
+
 	party         tss.Party
 	sortedParties []*tss.PartyID
-	saveData      *keygen.LocalPartySaveData
-	activeSigning tss.Party // Current signing session
-	nodeName      string
-	chordNode     *concord.Concord
+	saveData      *eddsakeygen.LocalPartySaveData
+	activeSigning tss.Party
+
+	mu                sync.RWMutex
+	participants      []string
+	threshold         int
+	keygenStarted     bool
+	rootCertDER       []byte
+	rootCert          *x509.Certificate
+	localPrivKey      crypto.PrivateKey
+	localCertDER      []byte
+	enrollmentStarted bool
+	locked            bool
+
+	memberMu sync.Mutex
+	members  map[string]string
+
+	issuedMu   sync.Mutex
+	issuedCert map[string]bool
+
+	signMu sync.Mutex
 }
 
-func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
-	if s.party == nil {
-		return nil, fmt.Errorf("party not initialized")
-	}
-
-	var fromParty *tss.PartyID
-	for _, p := range s.sortedParties {
-		if p.Id == msg.FromNode {
-			fromParty = p
-			break
-		}
-	}
-
-	if fromParty == nil {
-		return nil, fmt.Errorf("unknown sender: %s", msg.FromNode)
-	}
-
-	parsedMsg, err := tss.ParseWireMessage(msg.Payload, fromParty, msg.IsBroadcast)
-	if err != nil {
-		return nil, err
-	}
-
-	var targetParty tss.Party
-	if msg.SessionId != "" {
-		targetParty = s.activeSigning
-	} else {
-		targetParty = s.party
-	}
-
-	if targetParty == nil {
-		return nil, fmt.Errorf("no active party found for session: %s", msg.SessionId)
-	}
-
-	go func() {
-		_, err := targetParty.Update(parsedMsg)
-		if err != nil {
-			log.Printf("Error updating party: %v", err)
-		}
-	}()
-
-	return &pb.Ack{}, nil
-}
-
-func StartGrpcServer(port string) (*grpc.Server, *TssServer) {
+func StartGrpcServer(port string, nodeName string, bootstrapNode string, chordNode *concord.Concord) (*grpc.Server, *TssServer) {
 	lis, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%s", port))
 	if err != nil {
 		log.Fatalf("Failed to listen: %v", err)
 	}
 
 	s := grpc.NewServer()
-	tssServer := &TssServer{}
+	tssServer := &TssServer{
+		nodeName:      nodeName,
+		bootstrapNode: bootstrapNode,
+		isBootstrap:   nodeName == bootstrapNode,
+		chordNode:     chordNode,
+		members:       map[string]string{},
+		issuedCert:    map[string]bool{},
+	}
+	if tssServer.isBootstrap {
+		tssServer.members[nodeName] = fmt.Sprintf("%s:8046", nodeName)
+	}
+
 	pb.RegisterTssTransportServer(s, tssServer)
 
 	go func() {
@@ -127,10 +143,218 @@ func SendUnicastMessage(targetNode string, localNode string, payload []byte, isB
 	}
 }
 
+func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
+	if strings.HasPrefix(msg.SessionId, "control:") {
+		return s.handleControlMessage(msg)
+	}
+
+	if s.party == nil {
+		return nil, fmt.Errorf("party not initialized")
+	}
+
+	var fromParty *tss.PartyID
+	for _, p := range s.sortedParties {
+		if p.Id == msg.FromNode {
+			fromParty = p
+			break
+		}
+	}
+
+	if fromParty == nil {
+		return nil, fmt.Errorf("unknown sender: %s", msg.FromNode)
+	}
+
+	parsedMsg, err := tss.ParseWireMessage(msg.Payload, fromParty, msg.IsBroadcast)
+	if err != nil {
+		return nil, err
+	}
+
+	targetParty := s.party
+	if msg.SessionId != "" {
+		targetParty = s.activeSigning
+	}
+
+	if targetParty == nil {
+		return nil, fmt.Errorf("no active party found for session: %s", msg.SessionId)
+	}
+
+	go func() {
+		if _, err := targetParty.Update(parsedMsg); err != nil {
+			log.Printf("Error updating party: %v", err)
+		}
+	}()
+
+	return &pb.Ack{}, nil
+}
+
+func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
+	var ctrl controlMessage
+	if err := json.Unmarshal(msg.Payload, &ctrl); err != nil {
+		return nil, fmt.Errorf("failed to decode control message: %w", err)
+	}
+
+	switch msg.SessionId {
+	case controlSessionRegister:
+		s.registerMember(ctrl.NodeName, ctrl.Address)
+	case controlSessionStartKeygenRequest:
+		go s.TriggerKeygenBroadcast(ctrl.Reason)
+	case controlSessionStartKeygen:
+		go s.startKeygen(ctrl.Participants, ctrl.Threshold)
+	case controlSessionInstallRoot:
+		if err := s.installRootCertificate(ctrl.RootCertDER); err != nil {
+			return nil, err
+		}
+		go s.ensureEnrollment()
+	case controlSessionLockBootstrap:
+		if s.isBootstrap && msg.FromNode != "" {
+			go s.TriggerLockBroadcast(ctrl.Reason)
+			return &pb.Ack{}, nil
+		}
+		s.mu.Lock()
+		s.locked = true
+		s.mu.Unlock()
+		log.Printf("[%s] Node entered locked mode. Certificates are installed and future transport can use mTLS materials.", s.nodeName)
+	default:
+		return nil, fmt.Errorf("unknown control session: %s", msg.SessionId)
+	}
+
+	return &pb.Ack{}, nil
+}
+
+func (s *TssServer) registerMember(name string, address string) {
+	if name == "" {
+		return
+	}
+
+	s.memberMu.Lock()
+	s.members[name] = address
+	s.memberMu.Unlock()
+	log.Printf("[%s] Registered cluster member %s (%s)", s.nodeName, name, address)
+}
+
+func (s *TssServer) RegisterLocalNode() {
+	address := fmt.Sprintf("%s:8046", s.nodeName)
+	if s.isBootstrap {
+		s.registerMember(s.nodeName, address)
+		return
+	}
+
+	ctrl := controlMessage{
+		NodeName: s.nodeName,
+		Address:  address,
+	}
+	for attempt := 1; attempt <= 10; attempt++ {
+		s.sendControl(s.bootstrapNode, controlSessionRegister, ctrl)
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func (s *TssServer) TriggerKeygenBroadcast(reason string) {
+	if s.isBootstrap {
+		s.memberMu.Lock()
+		members := make([]string, 0, len(s.members))
+		for name := range s.members {
+			members = append(members, name)
+		}
+		s.memberMu.Unlock()
+
+		sort.Strings(members)
+		if len(members) < 2 {
+			log.Printf("[%s] Not enough registered nodes to start keygen", s.nodeName)
+			return
+		}
+
+		required := requiredSigners(len(members))
+		threshold := required - 1
+		ctrl := controlMessage{
+			Reason:       reason,
+			Participants: members,
+			Threshold:    threshold,
+		}
+
+		log.Printf("[%s] Broadcasting start keygen for participants %v (required signers: %d)", s.nodeName, members, required)
+		s.applyStartKeygen(ctrl)
+		BroadcastMessage(members, s.nodeName, mustJSON(ctrl), controlSessionStartKeygen)
+		return
+	}
+
+	s.sendControl(s.bootstrapNode, controlSessionStartKeygenRequest, controlMessage{Reason: reason})
+}
+
+func (s *TssServer) TriggerLockBroadcast(reason string) {
+	if s.isBootstrap {
+		ctrl := controlMessage{Reason: reason}
+		s.handleControlMessage(&pb.WireMessage{SessionId: controlSessionLockBootstrap, Payload: mustJSON(ctrl)})
+		BroadcastMessage(s.getParticipants(), s.nodeName, mustJSON(ctrl), controlSessionLockBootstrap)
+		return
+	}
+
+	s.sendControl(s.bootstrapNode, controlSessionLockBootstrap, controlMessage{Reason: reason})
+}
+
+func (s *TssServer) applyStartKeygen(ctrl controlMessage) {
+	s.mu.Lock()
+	s.participants = append([]string(nil), ctrl.Participants...)
+	s.threshold = ctrl.Threshold
+	s.mu.Unlock()
+	go s.startKeygen(ctrl.Participants, ctrl.Threshold)
+}
+
+func (s *TssServer) startKeygen(participants []string, threshold int) {
+	s.mu.Lock()
+	if s.saveData != nil || s.keygenStarted {
+		s.mu.Unlock()
+		log.Printf("[%s] DKG already started, ignoring duplicate start", s.nodeName)
+		return
+	}
+	s.participants = append([]string(nil), participants...)
+	s.threshold = threshold
+	s.keygenStarted = true
+	s.mu.Unlock()
+
+	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
+		if isBroadcast {
+			BroadcastMessage(participants, s.nodeName, wireBytes, "")
+		} else {
+			SendUnicastMessage(dest, s.nodeName, wireBytes, false, "")
+		}
+	}
+
+	onDkgFinished := func(data *eddsakeygen.LocalPartySaveData) {
+		s.mu.Lock()
+		s.saveData = data
+		s.mu.Unlock()
+		log.Printf("[%s] Local keyshare stored", s.nodeName)
+
+		if s.isBootstrap {
+			go func() {
+				time.Sleep(3 * time.Second)
+				s.generateAndBroadcastRootCertificate()
+			}()
+		}
+	}
+
+	log.Printf("[%s] Starting threshold keygen with participants %v and threshold %d", s.nodeName, participants, threshold)
+	party, sortedParties := InitializeDKG(s.nodeName, participants, threshold, sendMsg, onDkgFinished)
+
+	s.mu.Lock()
+	s.party = party
+	s.sortedParties = sortedParties
+	s.mu.Unlock()
+}
+
 func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignRequest) (*pb.Ack, error) {
 	log.Printf("[%s] Internal start signal received for session %s", s.nodeName, req.SessionId)
 
-	dataToSign := new(big.Int).SetBytes(req.DataToSign)
+	s.mu.RLock()
+	saveData := s.saveData
+	sortedParties := append([]*tss.PartyID(nil), s.sortedParties...)
+	threshold := s.threshold
+	s.mu.RUnlock()
+
+	if saveData == nil {
+		return nil, fmt.Errorf("keygen has not finished yet")
+	}
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
 		if isBroadcast {
@@ -140,34 +364,76 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 		}
 	}
 
-	party, _ := InitializeSigning(s.nodeName, req.Participants, s.sortedParties, s.saveData, dataToSign, sendMsg)
+	party, _ := InitializeSigning(s.nodeName, req.Participants, sortedParties, saveData, threshold, req.DataToSign, sendMsg)
+	s.mu.Lock()
 	s.activeSigning = party
+	s.mu.Unlock()
 
 	return &pb.Ack{}, nil
 }
 
 func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
-	template, _ := s.handleCSR(req.CsrBytes)
-	template.Issuer = pkix.Name{CommonName: "Distributed Chord-PKI Root CA"}
-	template.SignatureAlgorithm = x509.ECDSAWithSHA256
+	s.signMu.Lock()
+	defer s.signMu.Unlock()
 
-	tbsBytes, _ := s.createTBSBytes(template)
-	digest := sha256.Sum256(tbsBytes)
-
-	successors := s.chordNode.Successors()
-	participants := []string{s.nodeName}
-	for _, succ := range successors {
-		if len(participants) < 3 {
-			participants = append(participants, succ.Name)
-		}
+	s.mu.RLock()
+	rootCert := s.rootCert
+	rootDER := append([]byte(nil), s.rootCertDER...)
+	s.mu.RUnlock()
+	if rootCert == nil {
+		return nil, fmt.Errorf("root certificate not available yet")
 	}
 
-	if len(participants) < 3 {
-		return nil, fmt.Errorf("not enough nodes in Chord ring to reach threshold (need 3, have %d)", len(participants))
+	template, err := s.handleCSR(req.CsrBytes)
+	if err != nil {
+		return nil, err
+	}
+	template.Issuer = rootCert.Subject
+	template.SignatureAlgorithm = x509.PureEd25519
+
+	tbsBytes, err := s.createTBSBytes(template)
+	if err != nil {
+		return nil, err
 	}
 
-	log.Printf("[%s] Selected dynamic quorum: %v", s.nodeName, participants)
-	sessionID := "session-" + req.RequesterId
+	finalCertDER, err := s.signCertificate(req.RequesterId, tbsBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	s.markCertificateIssued(req.RequesterId)
+
+	return &pb.SignResponse{
+		FinalCert:  finalCertDER,
+		SignatureR: rootDER,
+	}, nil
+}
+
+func (s *TssServer) signCertificate(requester string, tbsBytes []byte) ([]byte, error) {
+	sessionID := fmt.Sprintf("sign-%s-%d", requester, time.Now().UnixNano())
+	participants := s.selectSigningParticipants()
+	if len(participants) == 0 {
+		return nil, fmt.Errorf("no signing participants available")
+	}
+
+	sigData, err := s.runThresholdSignature(sessionID, participants, tbsBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.assembleFinalCertificate(tbsBytes, sigData.Signature)
+}
+
+func (s *TssServer) runThresholdSignature(sessionID string, participants []string, msgBytes []byte) (*common.SignatureData, error) {
+	s.mu.RLock()
+	saveData := s.saveData
+	sortedParties := append([]*tss.PartyID(nil), s.sortedParties...)
+	threshold := s.threshold
+	s.mu.RUnlock()
+
+	if saveData == nil {
+		return nil, fmt.Errorf("keygen has not completed")
+	}
 
 	for _, p := range participants {
 		if p == s.nodeName {
@@ -175,22 +441,23 @@ func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (
 		}
 
 		go func(target string) {
-			conn, _ := grpc.NewClient(target+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(target+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				log.Printf("Failed to connect to node %s for signing: %v", target, err)
+				return
+			}
 			defer conn.Close()
 			client := pb.NewTssTransportClient(conn)
 
-			_, err := client.StartSigning(context.Background(), &pb.InternalSignRequest{
-				SessionId:    "session-" + req.RequesterId,
-				DataToSign:   digest[:],
+			if _, err := client.StartSigning(context.Background(), &pb.InternalSignRequest{
+				SessionId:    sessionID,
+				DataToSign:   msgBytes,
 				Participants: participants,
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to trigger node %s: %v", target, err)
 			}
 		}(p)
 	}
-
-	dataToSign := new(big.Int).SetBytes(digest[:])
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
 		if isBroadcast {
@@ -200,29 +467,218 @@ func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (
 		}
 	}
 
-	party, endCh := InitializeSigning(s.nodeName, participants, s.sortedParties, s.saveData, dataToSign, sendMsg)
+	party, endCh := InitializeSigning(s.nodeName, participants, sortedParties, saveData, threshold, msgBytes, sendMsg)
+	s.mu.Lock()
 	s.activeSigning = party
+	s.mu.Unlock()
 
-	sigData := <-endCh
-	log.Printf("[%s] MPC Signing finished!", s.nodeName)
+	select {
+	case sigData := <-endCh:
+		log.Printf("[%s] Threshold signing finished for session %s", s.nodeName, sessionID)
+		return sigData, nil
+	case <-time.After(60 * time.Second):
+		return nil, fmt.Errorf("signing session %s timed out", sessionID)
+	}
+}
 
-	r := new(big.Int).SetBytes(sigData.R)
-	sVal := new(big.Int).SetBytes(sigData.S)
+func (s *TssServer) generateAndBroadcastRootCertificate() {
+	for attempt := 1; attempt <= 10; attempt++ {
+		s.mu.RLock()
+		if s.rootCert != nil {
+			s.mu.RUnlock()
+			return
+		}
+		saveData := s.saveData
+		s.mu.RUnlock()
+		if saveData == nil {
+			return
+		}
 
-	finalCertDER, err := s.assembleFinalCertificate(tbsBytes, r, sVal)
+		caPubKey := thresholdEd25519PublicKey(saveData)
+		if caPubKey == nil {
+			log.Printf("[%s] Threshold public key is not available yet", s.nodeName)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(time.Now().UnixNano()),
+			Subject: pkix.Name{
+				CommonName:         "Distributed Chord-PKI Root CA",
+				Organization:       []string{"Chord-PKI Research"},
+				OrganizationalUnit: []string{"Distributed Root CA"},
+				Country:            []string{"DE"},
+			},
+			NotBefore:             time.Now(),
+			NotAfter:              time.Now().AddDate(10, 0, 0),
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			SignatureAlgorithm:    x509.PureEd25519,
+			PublicKey:             caPubKey,
+		}
+
+		template.Issuer = template.Subject
+
+		tbsBytes, err := s.createTBSBytes(template)
+		if err != nil {
+			log.Printf("[%s] Failed to create root CA TBS bytes: %v", s.nodeName, err)
+			return
+		}
+
+		rootDER, err := s.signCertificate("root-ca", tbsBytes)
+		if err != nil {
+			log.Printf("[%s] Root CA signing attempt %d failed: %v", s.nodeName, attempt, err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		if err := s.installRootCertificate(rootDER); err != nil {
+			log.Printf("[%s] Failed to install root CA locally: %v", s.nodeName, err)
+			return
+		}
+
+		ctrl := controlMessage{RootCertDER: rootDER}
+		BroadcastMessage(s.getParticipants(), s.nodeName, mustJSON(ctrl), controlSessionInstallRoot)
+		go s.ensureEnrollment()
+		return
+	}
+}
+
+func (s *TssServer) installRootCertificate(rootDER []byte) error {
+	cert, err := x509.ParseCertificate(rootDER)
 	if err != nil {
-		return nil, fmt.Errorf("failed to assemble cert: %v", err)
+		return fmt.Errorf("failed to parse root certificate: %w", err)
 	}
 
-	log.Printf("[%s] X.509 Certificate successfully issued!", s.nodeName)
+	s.mu.Lock()
+	s.rootCertDER = append([]byte(nil), rootDER...)
+	s.rootCert = cert
+	s.mu.Unlock()
 
-	return &pb.SignResponse{
-		SignatureR:   sigData.R,
-		SignatureS:   sigData.S,
-		FinalCert:    finalCertDER,
-		CaPublicKeyX: s.saveData.ECDSAPub.X().Bytes(),
-		CaPublicKeyY: s.saveData.ECDSAPub.Y().Bytes(),
-	}, nil
+	if err := writeCertificatePEM("chord-root-ca.crt", rootDER); err != nil {
+		return err
+	}
+
+	log.Printf("[%s] Root CA installed at chord-root-ca.crt", s.nodeName)
+	return nil
+}
+
+func (s *TssServer) ensureEnrollment() {
+	s.mu.Lock()
+	if s.enrollmentStarted || s.rootCert == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.enrollmentStarted = true
+	s.mu.Unlock()
+
+	go s.enrollLocalNode()
+}
+
+func (s *TssServer) enrollLocalNode() {
+	for {
+		delay := randomizedEnrollmentDelay()
+		log.Printf("[%s] Waiting %s before requesting LDevID", s.nodeName, delay)
+		time.Sleep(delay)
+
+		privKey, csrBytes, err := s.buildLocalCSR()
+		if err != nil {
+			log.Printf("[%s] Failed to build CSR: %v", s.nodeName, err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		conn, err := grpc.NewClient(s.bootstrapNode+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			log.Printf("[%s] Could not connect to bootstrap CA: %v", s.nodeName, err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		client := pb.NewTssTransportClient(conn)
+		resp, err := client.RequestSignature(context.Background(), &pb.SignRequest{
+			RequesterId: s.nodeName,
+			CsrBytes:    csrBytes,
+		})
+		conn.Close()
+		if err != nil {
+			log.Printf("[%s] Signature request failed: %v", s.nodeName, err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		if err := s.installLeafCertificate(privKey, resp.FinalCert); err != nil {
+			log.Printf("[%s] Failed to install LDevID: %v", s.nodeName, err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		log.Printf("[%s] LDevID enrollment complete", s.nodeName)
+		return
+	}
+}
+
+func (s *TssServer) buildLocalCSR() (ed25519.PrivateKey, []byte, error) {
+	_, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	template := x509.CertificateRequest{
+		Subject: pkix.Name{
+			CommonName:         fmt.Sprintf("%s.chord-pki.cluster", s.nodeName),
+			Country:            []string{"DE"},
+			Province:           []string{"Baden-Wuerttemberg"},
+			Locality:           []string{"University-Town"},
+			Organization:       []string{"Chord-PKI Research"},
+			OrganizationalUnit: []string{"Node-Identity"},
+		},
+		SignatureAlgorithm: x509.PureEd25519,
+	}
+
+	csrBytes, err := x509.CreateCertificateRequest(rand.Reader, &template, privKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return privKey, csrBytes, nil
+}
+
+func (s *TssServer) installLeafCertificate(privKey ed25519.PrivateKey, certDER []byte) error {
+	s.mu.RLock()
+	rootCert := s.rootCert
+	s.mu.RUnlock()
+	if rootCert == nil {
+		return fmt.Errorf("root certificate missing")
+	}
+
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return err
+	}
+
+	if err := cert.CheckSignatureFrom(rootCert); err != nil {
+		return fmt.Errorf("certificate verification failed: %w", err)
+	}
+
+	if err := writeCertificatePEM(fmt.Sprintf("LDevID-%s.crt", s.nodeName), certDER); err != nil {
+		return err
+	}
+	if err := writePrivateKeyPEM(fmt.Sprintf("LDevID-%s.key", s.nodeName), privKey); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	s.localPrivKey = privKey
+	s.localCertDER = append([]byte(nil), certDER...)
+	s.mu.Unlock()
+	if s.isBootstrap {
+		s.markCertificateIssued(s.nodeName)
+	}
+
+	log.Printf("[%s] Certificate saved to LDevID-%s.crt", s.nodeName, s.nodeName)
+	return nil
 }
 
 func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
@@ -240,27 +696,33 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 		Subject:      csr.Subject,
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().AddDate(1, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-
-		PublicKey: csr.PublicKey,
+		PublicKey:             csr.PublicKey,
 	}
 
 	return template, nil
 }
 
 func (s *TssServer) createTBSBytes(template *x509.Certificate) ([]byte, error) {
-	dummyCAKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	dummyPubKey, dummyCAKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 
 	parent := &x509.Certificate{
-		Subject:   template.Issuer,
-		PublicKey: dummyCAKey.Public(),
+		Subject:               template.Issuer,
+		PublicKey:             dummyPubKey,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		SignatureAlgorithm:    x509.PureEd25519,
+	}
+	if template.IsCA {
+		parent.Subject = template.Subject
 	}
 
 	derBytes, err := x509.CreateCertificate(rand.Reader, template, parent, template.PublicKey, dummyCAKey)
@@ -276,15 +738,7 @@ func (s *TssServer) createTBSBytes(template *x509.Certificate) ([]byte, error) {
 	return tempCert.RawTBSCertificate, nil
 }
 
-func (s *TssServer) assembleFinalCertificate(tbsBytes []byte, r, S *big.Int) ([]byte, error) {
-	type ecdsaSignature struct {
-		R, S *big.Int
-	}
-	sigValue, err := asn1.Marshal(ecdsaSignature{R: r, S: S})
-	if err != nil {
-		return nil, err
-	}
-
+func (s *TssServer) assembleFinalCertificate(tbsBytes []byte, signature []byte) ([]byte, error) {
 	type certificate struct {
 		Raw                asn1.RawContent
 		TBSCertificate     asn1.RawValue
@@ -292,15 +746,174 @@ func (s *TssServer) assembleFinalCertificate(tbsBytes []byte, r, S *big.Int) ([]
 		SignatureValue     asn1.BitString
 	}
 
-	algoID := pkix.AlgorithmIdentifier{
-		Algorithm: asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2},
-	}
-
 	finalCert := certificate{
-		TBSCertificate:     asn1.RawValue{FullBytes: tbsBytes},
-		SignatureAlgorithm: algoID,
-		SignatureValue:     asn1.BitString{Bytes: sigValue, BitLength: len(sigValue) * 8},
+		TBSCertificate: asn1.RawValue{FullBytes: tbsBytes},
+		SignatureAlgorithm: pkix.AlgorithmIdentifier{
+			Algorithm: asn1.ObjectIdentifier{1, 3, 101, 112},
+		},
+		SignatureValue: asn1.BitString{Bytes: signature, BitLength: len(signature) * 8},
 	}
 
 	return asn1.Marshal(finalCert)
+}
+
+func (s *TssServer) selectSigningParticipants() []string {
+	s.mu.RLock()
+	participants := append([]string(nil), s.participants...)
+	s.mu.RUnlock()
+
+	sort.Strings(participants)
+	required := requiredSigners(len(participants))
+	if len(participants) > required {
+		participants = participants[:required]
+	}
+	return participants
+}
+
+func (s *TssServer) markCertificateIssued(nodeName string) {
+	if !s.isBootstrap {
+		return
+	}
+
+	s.issuedMu.Lock()
+	if s.issuedCert == nil {
+		s.issuedCert = map[string]bool{}
+	}
+	s.issuedCert[nodeName] = true
+	snapshot := make(map[string]bool, len(s.issuedCert))
+	for k, v := range s.issuedCert {
+		snapshot[k] = v
+	}
+	s.issuedMu.Unlock()
+
+	log.Printf("[%s] Issued certificate for %s", s.nodeName, nodeName)
+
+	s.mu.RLock()
+	locked := s.locked
+	s.mu.RUnlock()
+	if locked {
+		return
+	}
+
+	allParticipants := s.getParticipants()
+
+	go func() {
+		time.Sleep(2 * time.Second)
+
+		allReady := true
+		for _, participant := range allParticipants {
+			if !snapshot[participant] {
+				allReady = false
+				break
+			}
+		}
+
+		s.mu.RLock()
+		localReady := len(s.localCertDER) > 0
+		s.mu.RUnlock()
+		if !localReady {
+			allReady = false
+		}
+
+		if allReady {
+			s.TriggerLockBroadcast("all-certificates-issued")
+		}
+	}()
+}
+
+func (s *TssServer) getParticipants() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.participants...)
+}
+
+func (s *TssServer) sendControl(target string, session string, ctrl controlMessage) {
+	SendUnicastMessage(target, s.nodeName, mustJSON(ctrl), false, session)
+}
+
+func mustJSON(ctrl controlMessage) []byte {
+	data, err := json.Marshal(ctrl)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func requiredSigners(total int) int {
+	if total <= 1 {
+		return total
+	}
+	required := (total + 1) / 2
+	if required < 2 {
+		required = 2
+	}
+	return required
+}
+
+func randomizedEnrollmentDelay() time.Duration {
+	rng := mrand.New(mrand.NewSource(time.Now().UnixNano()))
+	return time.Duration(rng.Intn(5)+1) * time.Second
+}
+
+func hostFromAddr(addr string) string {
+	parts := strings.Split(addr, ":")
+	return parts[0]
+}
+
+func writeCertificatePEM(path string, derBytes []byte) error {
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: derBytes}
+	return os.WriteFile(path, pem.EncodeToMemory(block), 0o644)
+}
+
+func writePrivateKeyPEM(path string, key crypto.PrivateKey) error {
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	block := &pem.Block{Type: "PRIVATE KEY", Bytes: der}
+	return os.WriteFile(path, pem.EncodeToMemory(block), 0o600)
+}
+
+func thresholdEd25519PublicKey(saveData *eddsakeygen.LocalPartySaveData) ed25519.PublicKey {
+	if saveData == nil || saveData.EDDSAPub == nil {
+		return nil
+	}
+	return ed25519.PublicKey(edwardsPointToEd25519Bytes(saveData.EDDSAPub.X(), saveData.EDDSAPub.Y()))
+}
+
+func edwardsPointToEd25519Bytes(x *big.Int, y *big.Int) []byte {
+	out := bigIntToLittleEndian32(y)
+	xBytes := bigIntToLittleEndian32(x)
+
+	var xFE edwards25519.FieldElement
+	edwards25519.FeFromBytes(&xFE, bytesToArray32(xBytes))
+	if edwards25519.FeIsNegative(&xFE) == 1 {
+		out[31] |= 1 << 7
+	} else {
+		out[31] &^= 1 << 7
+	}
+	return out
+}
+
+func bytesToArray32(in []byte) *[32]byte {
+	var out [32]byte
+	copy(out[:], in)
+	return &out
+}
+
+func bigIntToLittleEndian32(v *big.Int) []byte {
+	out := make([]byte, 32)
+	if v == nil {
+		return out
+	}
+
+	src := v.Bytes()
+	if len(src) > 32 {
+		src = src[len(src)-32:]
+	}
+	copy(out[32-len(src):], src)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }

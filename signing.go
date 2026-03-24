@@ -5,12 +5,12 @@ import (
 	"math/big"
 
 	"github.com/bnb-chain/tss-lib/v2/common"
-	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
-	"github.com/bnb-chain/tss-lib/v2/ecdsa/signing"
+	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
+	eddsasigning "github.com/bnb-chain/tss-lib/v2/eddsa/signing"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
-func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []*tss.PartyID, keyDerivation *keygen.LocalPartySaveData, dataToSign *big.Int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
+func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []*tss.PartyID, keyDerivation *eddsakeygen.LocalPartySaveData, threshold int, msgBytes []byte, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
 	var signingParties []*tss.PartyID
 	var localParty *tss.PartyID
 
@@ -29,12 +29,13 @@ func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []
 	sortedSigningParties := tss.SortPartyIDs(signingParties)
 	peerCtx := tss.NewPeerContext(sortedSigningParties)
 
-	params := tss.NewParameters(tss.S256(), peerCtx, localParty, len(sortedSigningParties), len(sortedSigningParties)-1)
+	params := tss.NewParameters(tss.Edwards(), peerCtx, localParty, len(sortedSigningParties), threshold)
 
 	outCh := make(chan tss.Message, len(sortedSigningParties))
 	endCh := make(chan *common.SignatureData, 1)
 
-	party := signing.NewLocalParty(dataToSign, params, *keyDerivation, outCh, endCh)
+	msgInt := new(big.Int).SetBytes(msgBytes)
+	party := eddsasigning.NewLocalParty(msgInt, params, *keyDerivation, outCh, endCh, len(msgBytes))
 
 	go func() {
 		if err := party.Start(); err != nil {

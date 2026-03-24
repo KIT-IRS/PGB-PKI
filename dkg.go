@@ -4,11 +4,11 @@ import (
 	"log"
 	"math/big"
 
-	"github.com/bnb-chain/tss-lib/v2/ecdsa/keygen"
+	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
-func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *keygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
+func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
 	var unSortedParties tss.UnSortedPartyIDs
 	var localParty *tss.PartyID
 
@@ -25,12 +25,12 @@ func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendM
 	sortedParties := tss.SortPartyIDs(unSortedParties)
 	peerCtx := tss.NewPeerContext(sortedParties)
 
-	params := tss.NewParameters(tss.S256(), peerCtx, localParty, len(sortedParties), threshold)
+	params := tss.NewParameters(tss.Edwards(), peerCtx, localParty, len(sortedParties), threshold)
 
 	outCh := make(chan tss.Message, len(sortedParties))
-	endCh := make(chan *keygen.LocalPartySaveData, 1)
+	endCh := make(chan *eddsakeygen.LocalPartySaveData, 1)
 
-	party := keygen.NewLocalParty(params, outCh, endCh)
+	party := eddsakeygen.NewLocalParty(params, outCh, endCh)
 
 	go func() {
 		if err := party.Start(); err != nil {
@@ -43,7 +43,7 @@ func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendM
 	return party, sortedParties
 }
 
-func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh <-chan *keygen.LocalPartySaveData, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *keygen.LocalPartySaveData)) {
+func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh <-chan *eddsakeygen.LocalPartySaveData, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) {
 	for {
 		select {
 		case msg := <-outCh:
@@ -65,24 +65,18 @@ func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh 
 
 		case saveData := <-endCh:
 			log.Printf("[%s] DKG successfully completed!", localNodeID)
-
-			log.Printf("[%s] Public Key (X): %x", localNodeID, saveData.ECDSAPub.X().Bytes())
-			log.Printf("[%s] Public Key (Y): %x", localNodeID, saveData.ECDSAPub.Y().Bytes())
+			log.Printf("[%s] Public Key (X): %x", localNodeID, saveData.EDDSAPub.X().Bytes())
+			log.Printf("[%s] Public Key (Y): %x", localNodeID, saveData.EDDSAPub.Y().Bytes())
 
 			if saveData.Xi != nil {
 				log.Printf("[%s] DEBUG: Private share (Xi) exists. Share fingerprint: %x",
 					localNodeID, saveData.Xi.Text(16)[:8])
 			}
 
-			if saveData.PaillierSK != nil {
-				log.Printf("[%s] DEBUG: Paillier Secret Key present.", localNodeID)
-			}
-
 			log.Printf("[%s] DEBUG: Number of peer public shares stored: %d",
 				localNodeID, len(saveData.Ks))
 
 			onFinished(saveData)
-
 			return
 		}
 	}
