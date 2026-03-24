@@ -12,11 +12,13 @@ This starts the bootstrap node `node1` and the joining nodes `node2` to `node5`.
 
 ## Trigger threshold key generation
 
-Open a second terminal and send `SIGUSR1` to the bootstrap service:
+Open a second terminal and send `SIGUSR1` to one running node of your choice. For example:
 
 ```bash
 docker compose kill -s SIGUSR1 node1
 ```
+
+The initiating node becomes the coordinator for the membership walk and keygen preparation of that round.
 
 This triggers:
 
@@ -64,4 +66,5 @@ openssl verify -CAfile chord-root-ca.crt LDevID-node1.crt
 ## Notes
 
 - The current keygen start does not rely on a central member registry anymore. Instead, the initiating node discovers the participant set via a directed ring-walk over the current Chord successor chain.
+- `SIGUSR1` is no longer tied to `node1`; any node can initiate a keygen round once the ring has stabilized.
 - Threshold signing is intentionally limited to one active signing session per helper node. If a helper is busy, the requesting node waits and retries automatically.

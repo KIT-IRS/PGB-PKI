@@ -3,10 +3,13 @@
 - Ein Container wird als `bootstrap node` gestartet (`node1` in `docker-compose.yml`).
 - Weitere Container werden als `joining node` gestartet und erhalten die Adresse des Bootstrap-Knotens über `JOIN_ADDR`.
 - Weitere Nodes können manuell ergänzt werden, sofern sie sich gegen den Bootstrap-Knoten oder einen bereits beigetretenen Knoten verbinden.
+- Der Bootstrap-Knoten wird aktuell nur noch für das erste Joinen neuer Nodes sowie für die zentrale Zertifikatsausstellung und den Lock-Broadcast verwendet.
+- Die frühere zentrale Mitgliedsregistrierung für den Keygen-Start ist entfernt.
 
 ## Keygen und Root-CA
 
 - Ein Knoten `m` bekommt das Signal `start keygen`.
+- Dieses Signal kann an jeden bereits beigetretenen Knoten gesendet werden.
 - Daraufhin startet zunächst ein gerichteter Membership-Walk entlang der aktuellen Chord-Successor-Kette.
 - Der initiierende Knoten sammelt damit einen Snapshot der aktuell sichtbaren Teilnehmer und bildet daraus eine Membership-Epoch für diese Keygen-Runde.
 - Erst nachdem dieser Snapshot verteilt und bestätigt wurde, startet mit genau dieser Teilnehmermenge eine gemeinsame Threshold-Keygen-Prozedur.
