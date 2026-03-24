@@ -5,9 +5,11 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -35,20 +37,40 @@ import (
 )
 
 const (
-	controlSessionRegister           = "control:register"
-	controlSessionStartKeygenRequest = "control:start-keygen-request"
-	controlSessionStartKeygen        = "control:start-keygen"
-	controlSessionInstallRoot        = "control:install-root"
-	controlSessionLockBootstrap      = "control:lock-bootstrap"
+	controlSessionMembershipWalk = "control:membership-walk"
+	controlSessionPrepareEpoch   = "control:prepare-epoch"
+	controlSessionEpochAck       = "control:epoch-ack"
+	controlSessionStartKeygen    = "control:start-keygen"
+	controlSessionInstallRoot    = "control:install-root"
+	controlSessionLockBootstrap  = "control:lock-bootstrap"
 )
 
+type participantInfo struct {
+	NodeName string `json:"node_name,omitempty"`
+	Address  string `json:"address,omitempty"`
+}
+
 type controlMessage struct {
-	NodeName     string   `json:"node_name,omitempty"`
-	Address      string   `json:"address,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	Participants []string `json:"participants,omitempty"`
-	Threshold    int      `json:"threshold,omitempty"`
-	RootCertDER  []byte   `json:"root_cert_der,omitempty"`
+	NodeName     string            `json:"node_name,omitempty"`
+	Address      string            `json:"address,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Participants []string          `json:"participants,omitempty"`
+	Threshold    int               `json:"threshold,omitempty"`
+	RootCertDER  []byte            `json:"root_cert_der,omitempty"`
+	WalkID       string            `json:"walk_id,omitempty"`
+	Initiator    string            `json:"initiator,omitempty"`
+	EpochID      string            `json:"epoch_id,omitempty"`
+	SnapshotHash string            `json:"snapshot_hash,omitempty"`
+	Membership   []participantInfo `json:"membership,omitempty"`
+}
+
+type epochState struct {
+	ID           string
+	Hash         string
+	Coordinator  string
+	Participants []participantInfo
+	Threshold    int
+	Acks         map[string]bool
 }
 
 type TssServer struct {
@@ -76,9 +98,6 @@ type TssServer struct {
 	enrollmentStarted bool
 	locked            bool
 
-	memberMu sync.Mutex
-	members  map[string]string
-
 	issuedMu   sync.Mutex
 	issuedCert map[string]bool
 
@@ -86,6 +105,12 @@ type TssServer struct {
 	lockBroadcastSent bool
 
 	signMu sync.Mutex
+
+	walkMu    sync.Mutex
+	seenWalks map[string]bool
+
+	epochMu      sync.Mutex
+	pendingEpoch *epochState
 }
 
 func StartGrpcServer(port string, nodeName string, bootstrapNode string, chordNode *concord.Concord) (*grpc.Server, *TssServer) {
@@ -100,11 +125,8 @@ func StartGrpcServer(port string, nodeName string, bootstrapNode string, chordNo
 		bootstrapNode: bootstrapNode,
 		isBootstrap:   nodeName == bootstrapNode,
 		chordNode:     chordNode,
-		members:       map[string]string{},
 		issuedCert:    map[string]bool{},
-	}
-	if tssServer.isBootstrap {
-		tssServer.members[nodeName] = fmt.Sprintf("%s:8046", nodeName)
+		seenWalks:     map[string]bool{},
 	}
 
 	pb.RegisterTssTransportServer(s, tssServer)
@@ -204,10 +226,12 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 	}
 
 	switch msg.SessionId {
-	case controlSessionRegister:
-		s.registerMember(ctrl.NodeName, ctrl.Address)
-	case controlSessionStartKeygenRequest:
-		go s.TriggerKeygenBroadcast(ctrl.Reason)
+	case controlSessionMembershipWalk:
+		go s.handleMembershipWalk(msg, ctrl)
+	case controlSessionPrepareEpoch:
+		go s.handleEpochPreparation(ctrl)
+	case controlSessionEpochAck:
+		go s.handleEpochAck(ctrl)
 	case controlSessionStartKeygen:
 		go s.startKeygen(ctrl.Participants, ctrl.Threshold)
 	case controlSessionInstallRoot:
@@ -230,72 +254,40 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 	return &pb.Ack{}, nil
 }
 
-func (s *TssServer) registerMember(name string, address string) {
-	if name == "" {
+// TriggerKeygenBroadcast starts a clockwise ring-walk that collects a stable participant snapshot.
+func (s *TssServer) TriggerKeygenBroadcast(reason string) {
+	s.mu.RLock()
+	if s.keygenStarted {
+		s.mu.RUnlock()
+		log.Printf("[%s] DKG already started, ignoring duplicate start trigger", s.nodeName)
 		return
 	}
+	s.mu.RUnlock()
 
-	s.memberMu.Lock()
-	prevAddress, existed := s.members[name]
-	s.members[name] = address
-	s.memberMu.Unlock()
-	if existed && prevAddress == address {
-		return
-	}
-	log.Printf("[%s] Registered cluster member %s (%s)", s.nodeName, name, address)
-}
-
-func (s *TssServer) RegisterLocalNode() {
-	address := fmt.Sprintf("%s:8046", s.nodeName)
-	if s.isBootstrap {
-		s.registerMember(s.nodeName, address)
-		return
-	}
+	walkID := fmt.Sprintf("walk-%s-%d", s.nodeName, time.Now().UnixNano())
+	s.markWalkSeen(walkID)
 
 	ctrl := controlMessage{
-		NodeName: s.nodeName,
-		Address:  address,
+		WalkID:     walkID,
+		Initiator:  s.nodeName,
+		Reason:     reason,
+		Membership: []participantInfo{s.selfParticipant()},
 	}
-	for attempt := 1; attempt <= 10; attempt++ {
-		if err := s.sendControl(s.bootstrapNode, controlSessionRegister, ctrl); err == nil {
-			return
-		}
-		time.Sleep(500 * time.Millisecond)
+
+	nextHop, err := s.currentSuccessorTarget()
+	if err != nil {
+		log.Printf("[%s] Could not determine successor for membership walk: %v", s.nodeName, err)
+		return
 	}
-	log.Printf("[%s] Failed to register with bootstrap after retries", s.nodeName)
-}
-
-// TriggerKeygenBroadcast freezes the currently known cluster membership into one DKG round.
-func (s *TssServer) TriggerKeygenBroadcast(reason string) {
-	if s.isBootstrap {
-		s.memberMu.Lock()
-		members := make([]string, 0, len(s.members))
-		for name := range s.members {
-			members = append(members, name)
-		}
-		s.memberMu.Unlock()
-
-		sort.Strings(members)
-		if len(members) < 2 {
-			log.Printf("[%s] Not enough registered nodes to start keygen", s.nodeName)
-			return
-		}
-
-		required := requiredSigners(len(members))
-		threshold := required - 1
-		ctrl := controlMessage{
-			Reason:       reason,
-			Participants: members,
-			Threshold:    threshold,
-		}
-
-		log.Printf("[%s] Broadcasting start keygen for participants %v (required signers: %d)", s.nodeName, members, required)
-		s.applyStartKeygen(ctrl)
-		BroadcastMessage(members, s.nodeName, mustJSON(ctrl), controlSessionStartKeygen)
+	if nextHop == "" || nextHop == s.selfParticipant().Address {
+		s.finalizeMembershipWalk(ctrl)
 		return
 	}
 
-	s.sendControl(s.bootstrapNode, controlSessionStartKeygenRequest, controlMessage{Reason: reason})
+	log.Printf("[%s] Starting membership walk %s via successor %s", s.nodeName, walkID, nextHop)
+	if err := s.sendControl(nextHop, controlSessionMembershipWalk, ctrl); err != nil {
+		log.Printf("[%s] Failed to forward membership walk: %v", s.nodeName, err)
+	}
 }
 
 func (s *TssServer) TriggerLockBroadcast(reason string) {
@@ -315,6 +307,101 @@ func (s *TssServer) TriggerLockBroadcast(reason string) {
 	}
 
 	s.sendControl(s.bootstrapNode, controlSessionLockBootstrap, controlMessage{Reason: reason})
+}
+
+func (s *TssServer) handleMembershipWalk(msg *pb.WireMessage, ctrl controlMessage) {
+	if ctrl.WalkID == "" || ctrl.Initiator == "" {
+		return
+	}
+
+	if s.nodeName == ctrl.Initiator && msg.FromNode != "" {
+		s.finalizeMembershipWalk(ctrl)
+		return
+	}
+
+	if s.markWalkSeen(ctrl.WalkID) {
+		return
+	}
+
+	ctrl.Membership = upsertParticipant(ctrl.Membership, s.selfParticipant())
+	nextHop, err := s.currentSuccessorTarget()
+	if err != nil {
+		log.Printf("[%s] Membership walk %s stalled: %v", s.nodeName, ctrl.WalkID, err)
+		return
+	}
+	if nextHop == "" {
+		log.Printf("[%s] Membership walk %s has no successor to forward to", s.nodeName, ctrl.WalkID)
+		return
+	}
+	if err := s.sendControl(nextHop, controlSessionMembershipWalk, ctrl); err != nil {
+		log.Printf("[%s] Failed forwarding membership walk %s to %s: %v", s.nodeName, ctrl.WalkID, nextHop, err)
+	}
+}
+
+func (s *TssServer) finalizeMembershipWalk(ctrl controlMessage) {
+	membership := normalizeMembership(ctrl.Membership)
+	if len(membership) < 2 {
+		log.Printf("[%s] Not enough nodes discovered during membership walk %s", s.nodeName, ctrl.WalkID)
+		return
+	}
+
+	participantNames := participantNamesFromMembership(membership)
+	required := requiredSigners(len(participantNames))
+	threshold := required - 1
+	epochID := fmt.Sprintf("epoch-%d", time.Now().UnixNano())
+	hash := membershipHash(membership)
+
+	s.beginEpoch(epochID, hash, ctrl.Initiator, membership, threshold)
+	s.recordEpochAck(epochID, hash, s.nodeName)
+
+	snapshot := controlMessage{
+		Initiator:    ctrl.Initiator,
+		EpochID:      epochID,
+		SnapshotHash: hash,
+		Membership:   membership,
+		Participants: participantNames,
+		Threshold:    threshold,
+		Reason:       ctrl.Reason,
+	}
+
+	log.Printf("[%s] Membership walk %s completed with participants %v (required signers: %d)", s.nodeName, ctrl.WalkID, participantNames, required)
+	s.broadcastControlToMembership(membership, controlSessionPrepareEpoch, snapshot)
+	s.maybeStartPreparedEpoch(epochID)
+}
+
+func (s *TssServer) handleEpochPreparation(ctrl controlMessage) {
+	if ctrl.EpochID == "" || ctrl.Initiator == "" {
+		return
+	}
+
+	membership := normalizeMembership(ctrl.Membership)
+	if !membershipContains(membership, s.nodeName) {
+		log.Printf("[%s] Ignoring epoch %s because local node is not part of the snapshot", s.nodeName, ctrl.EpochID)
+		return
+	}
+
+	coordinator := membershipAddressForNode(membership, ctrl.Initiator)
+	if coordinator == "" {
+		coordinator = ctrl.Initiator
+	}
+	ack := controlMessage{
+		EpochID:      ctrl.EpochID,
+		SnapshotHash: ctrl.SnapshotHash,
+		NodeName:     s.nodeName,
+	}
+	if err := s.sendControl(coordinator, controlSessionEpochAck, ack); err != nil {
+		log.Printf("[%s] Failed to acknowledge epoch %s: %v", s.nodeName, ctrl.EpochID, err)
+	}
+}
+
+func (s *TssServer) handleEpochAck(ctrl controlMessage) {
+	if ctrl.EpochID == "" || ctrl.NodeName == "" {
+		return
+	}
+	if !s.recordEpochAck(ctrl.EpochID, ctrl.SnapshotHash, ctrl.NodeName) {
+		return
+	}
+	s.maybeStartPreparedEpoch(ctrl.EpochID)
 }
 
 func (s *TssServer) applyStartKeygen(ctrl controlMessage) {
@@ -637,7 +724,11 @@ func (s *TssServer) enrollLocalNode() {
 		})
 		conn.Close()
 		if err != nil {
-			log.Printf("[%s] Signature request failed: %v", s.nodeName, err)
+			if status.Code(err) == codes.ResourceExhausted {
+				log.Printf("[%s] Signer set is busy, waiting before retrying LDevID enrollment: %v", s.nodeName, err)
+			} else {
+				log.Printf("[%s] Signature request failed: %v", s.nodeName, err)
+			}
 			time.Sleep(2 * time.Second)
 			continue
 		}
@@ -905,6 +996,211 @@ func (s *TssServer) currentSigningSession() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.signingSession
+}
+
+func (s *TssServer) markWalkSeen(walkID string) bool {
+	s.walkMu.Lock()
+	defer s.walkMu.Unlock()
+	if s.seenWalks[walkID] {
+		return true
+	}
+	s.seenWalks[walkID] = true
+	return false
+}
+
+func (s *TssServer) beginEpoch(epochID string, hash string, coordinator string, membership []participantInfo, threshold int) {
+	s.epochMu.Lock()
+	defer s.epochMu.Unlock()
+	s.pendingEpoch = &epochState{
+		ID:           epochID,
+		Hash:         hash,
+		Coordinator:  coordinator,
+		Participants: append([]participantInfo(nil), membership...),
+		Threshold:    threshold,
+		Acks:         map[string]bool{},
+	}
+}
+
+func (s *TssServer) recordEpochAck(epochID string, hash string, nodeName string) bool {
+	s.epochMu.Lock()
+	defer s.epochMu.Unlock()
+	if s.pendingEpoch == nil || s.pendingEpoch.ID != epochID || s.pendingEpoch.Hash != hash {
+		return false
+	}
+	s.pendingEpoch.Acks[nodeName] = true
+	return true
+}
+
+func (s *TssServer) maybeStartPreparedEpoch(epochID string) {
+	s.epochMu.Lock()
+	if s.pendingEpoch == nil || s.pendingEpoch.ID != epochID {
+		s.epochMu.Unlock()
+		return
+	}
+
+	allAcked := true
+	for _, participant := range s.pendingEpoch.Participants {
+		if !s.pendingEpoch.Acks[participant.NodeName] {
+			allAcked = false
+			break
+		}
+	}
+	if !allAcked {
+		s.epochMu.Unlock()
+		return
+	}
+
+	participants := participantNamesFromMembership(s.pendingEpoch.Participants)
+	membership := append([]participantInfo(nil), s.pendingEpoch.Participants...)
+	threshold := s.pendingEpoch.Threshold
+	s.pendingEpoch = nil
+	s.epochMu.Unlock()
+
+	ctrl := controlMessage{
+		Participants: participants,
+		Threshold:    threshold,
+	}
+	log.Printf("[%s] Broadcasting start keygen for participants %v (required signers: %d)", s.nodeName, participants, threshold+1)
+	s.applyStartKeygen(ctrl)
+	s.broadcastControlToMembership(membership, controlSessionStartKeygen, ctrl)
+}
+
+func (s *TssServer) selfParticipant() participantInfo {
+	address := s.nodeName
+	if s.chordNode != nil {
+		if host := hostFromAddr(s.chordNode.Address()); host != "" {
+			address = host
+		}
+	}
+	return participantInfo{
+		NodeName: s.nodeName,
+		Address:  address,
+	}
+}
+
+func (s *TssServer) currentSuccessorTarget() (string, error) {
+	if s.chordNode == nil {
+		return "", fmt.Errorf("chord node is not initialized")
+	}
+	successors := s.chordNode.Successors()
+	if len(successors) == 0 {
+		return "", fmt.Errorf("no successor information available yet")
+	}
+	target := hostFromAddr(successors[0].Address)
+	if target == "" {
+		target = successors[0].Name
+	}
+	return target, nil
+}
+
+func (s *TssServer) broadcastControlToMembership(membership []participantInfo, session string, ctrl controlMessage) {
+	s.broadcastControlToHosts(participantHostsFromMembership(membership), session, ctrl)
+}
+
+func (s *TssServer) broadcastControlToHosts(hosts []string, session string, ctrl controlMessage) {
+	self := s.selfParticipant()
+	for _, host := range hosts {
+		if host == "" || host == self.Address || host == self.NodeName {
+			continue
+		}
+		if err := s.sendControl(host, session, ctrl); err != nil {
+			log.Printf("[%s] Failed sending %s to %s: %v", s.nodeName, session, host, err)
+		}
+	}
+}
+
+func normalizeMembership(membership []participantInfo) []participantInfo {
+	byName := make(map[string]participantInfo, len(membership))
+	for _, participant := range membership {
+		if participant.NodeName == "" {
+			continue
+		}
+		current := byName[participant.NodeName]
+		if current.NodeName == "" || current.Address == "" {
+			byName[participant.NodeName] = participant
+		}
+	}
+
+	normalized := make([]participantInfo, 0, len(byName))
+	for _, participant := range byName {
+		if participant.Address == "" {
+			participant.Address = participant.NodeName
+		}
+		normalized = append(normalized, participant)
+	}
+	sort.Slice(normalized, func(i, j int) bool {
+		return normalized[i].NodeName < normalized[j].NodeName
+	})
+	return normalized
+}
+
+func upsertParticipant(membership []participantInfo, participant participantInfo) []participantInfo {
+	for i := range membership {
+		if membership[i].NodeName == participant.NodeName {
+			if membership[i].Address == "" {
+				membership[i].Address = participant.Address
+			}
+			return membership
+		}
+	}
+	return append(membership, participant)
+}
+
+func participantNamesFromMembership(membership []participantInfo) []string {
+	names := make([]string, 0, len(membership))
+	for _, participant := range membership {
+		names = append(names, participant.NodeName)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func participantHostsFromMembership(membership []participantInfo) []string {
+	seen := map[string]bool{}
+	hosts := make([]string, 0, len(membership))
+	for _, participant := range membership {
+		host := participant.Address
+		if host == "" {
+			host = participant.NodeName
+		}
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	return hosts
+}
+
+func membershipContains(membership []participantInfo, nodeName string) bool {
+	for _, participant := range membership {
+		if participant.NodeName == nodeName {
+			return true
+		}
+	}
+	return false
+}
+
+func membershipAddressForNode(membership []participantInfo, nodeName string) string {
+	for _, participant := range membership {
+		if participant.NodeName == nodeName {
+			if participant.Address != "" {
+				return participant.Address
+			}
+			return participant.NodeName
+		}
+	}
+	return ""
+}
+
+func membershipHash(membership []participantInfo) string {
+	payload, err := json.Marshal(normalizeMembership(membership))
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *TssServer) sendControl(target string, session string, ctrl controlMessage) error {

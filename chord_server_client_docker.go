@@ -77,7 +77,6 @@ func main() {
 	}
 
 	time.Sleep(2 * time.Second)
-	tssHandler.RegisterLocalNode()
 
 	autoStart := strings.EqualFold(os.Getenv("AUTO_START_KEYGEN"), "true")
 	if autoStart && tssHandler.isBootstrap {

@@ -20,6 +20,8 @@ docker compose kill -s SIGUSR1 node1
 
 This triggers:
 
+- a successor-based membership walk through the Chord ring
+- creation and acknowledgement of a stable participant snapshot
 - distributed key generation
 - threshold-signed root CA creation
 - distribution of `chord-root-ca.crt`
@@ -58,3 +60,8 @@ Quick verification test:
 ```bash
 openssl verify -CAfile chord-root-ca.crt LDevID-node1.crt
 ```
+
+## Notes
+
+- The current keygen start does not rely on a central member registry anymore. Instead, the initiating node discovers the participant set via a directed ring-walk over the current Chord successor chain.
+- Threshold signing is intentionally limited to one active signing session per helper node. If a helper is busy, the requesting node waits and retries automatically.

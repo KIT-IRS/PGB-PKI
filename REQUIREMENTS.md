@@ -7,7 +7,9 @@
 ## Keygen und Root-CA
 
 - Ein Knoten `m` bekommt das Signal `start keygen`.
-- Daraufhin startet mit allen aktuell registrierten Knoten eine gemeinsame Threshold-Keygen-Prozedur.
+- Daraufhin startet zunächst ein gerichteter Membership-Walk entlang der aktuellen Chord-Successor-Kette.
+- Der initiierende Knoten sammelt damit einen Snapshot der aktuell sichtbaren Teilnehmer und bildet daraus eine Membership-Epoch für diese Keygen-Runde.
+- Erst nachdem dieser Snapshot verteilt und bestätigt wurde, startet mit genau dieser Teilnehmermenge eine gemeinsame Threshold-Keygen-Prozedur.
 - Die Schwelle wird auf `n/2` modelliert, also `requiredSigners = ceil(n/2)` und intern als `threshold = requiredSigners - 1` gesetzt.
 - Die aktuelle Implementierung verwendet **Ed25519 / Threshold-EdDSA** für den gemeinsamen CA-Schlüssel.
 - Daraus entsteht ein gemeinsamer Root-CA-Schlüssel: privat als Shares verteilt, öffentlich als aggregierter Public Key.
