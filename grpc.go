@@ -79,6 +79,9 @@ type TssServer struct {
 	issuedMu   sync.Mutex
 	issuedCert map[string]bool
 
+	lockMu            sync.Mutex
+	lockBroadcastSent bool
+
 	signMu sync.Mutex
 }
 
@@ -117,16 +120,16 @@ func BroadcastMessage(allNodes []string, localNode string, payload []byte, sessi
 		if node == localNode {
 			continue
 		}
-		SendUnicastMessage(node, localNode, payload, true, sessionID)
+		_ = SendUnicastMessage(node, localNode, payload, true, sessionID)
 	}
 }
 
-func SendUnicastMessage(targetNode string, localNode string, payload []byte, isBroadcast bool, sessionID string) {
+func SendUnicastMessage(targetNode string, localNode string, payload []byte, isBroadcast bool, sessionID string) error {
 	addr := fmt.Sprintf("%s:8046", targetNode)
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		log.Printf("Error connecting to %s: %v", targetNode, err)
-		return
+		return err
 	}
 	defer conn.Close()
 
@@ -140,7 +143,9 @@ func SendUnicastMessage(targetNode string, localNode string, payload []byte, isB
 	})
 	if err != nil {
 		log.Printf("Error sending to %s: %v", targetNode, err)
+		return err
 	}
+	return nil
 }
 
 func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
@@ -210,10 +215,9 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 			go s.TriggerLockBroadcast(ctrl.Reason)
 			return &pb.Ack{}, nil
 		}
-		s.mu.Lock()
-		s.locked = true
-		s.mu.Unlock()
-		log.Printf("[%s] Node entered locked mode. Certificates are installed and future transport can use mTLS materials.", s.nodeName)
+		if s.setLocked() {
+			log.Printf("[%s] Node entered locked mode. Certificates are installed and future transport can use mTLS materials.", s.nodeName)
+		}
 	default:
 		return nil, fmt.Errorf("unknown control session: %s", msg.SessionId)
 	}
@@ -227,8 +231,12 @@ func (s *TssServer) registerMember(name string, address string) {
 	}
 
 	s.memberMu.Lock()
+	prevAddress, existed := s.members[name]
 	s.members[name] = address
 	s.memberMu.Unlock()
+	if existed && prevAddress == address {
+		return
+	}
 	log.Printf("[%s] Registered cluster member %s (%s)", s.nodeName, name, address)
 }
 
@@ -244,9 +252,12 @@ func (s *TssServer) RegisterLocalNode() {
 		Address:  address,
 	}
 	for attempt := 1; attempt <= 10; attempt++ {
-		s.sendControl(s.bootstrapNode, controlSessionRegister, ctrl)
+		if err := s.sendControl(s.bootstrapNode, controlSessionRegister, ctrl); err == nil {
+			return
+		}
 		time.Sleep(500 * time.Millisecond)
 	}
+	log.Printf("[%s] Failed to register with bootstrap after retries", s.nodeName)
 }
 
 func (s *TssServer) TriggerKeygenBroadcast(reason string) {
@@ -282,6 +293,14 @@ func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 }
 
 func (s *TssServer) TriggerLockBroadcast(reason string) {
+	s.lockMu.Lock()
+	if s.lockBroadcastSent {
+		s.lockMu.Unlock()
+		return
+	}
+	s.lockBroadcastSent = true
+	s.lockMu.Unlock()
+
 	if s.isBootstrap {
 		ctrl := controlMessage{Reason: reason}
 		s.handleControlMessage(&pb.WireMessage{SessionId: controlSessionLockBootstrap, Payload: mustJSON(ctrl)})
@@ -827,8 +846,8 @@ func (s *TssServer) getParticipants() []string {
 	return append([]string(nil), s.participants...)
 }
 
-func (s *TssServer) sendControl(target string, session string, ctrl controlMessage) {
-	SendUnicastMessage(target, s.nodeName, mustJSON(ctrl), false, session)
+func (s *TssServer) sendControl(target string, session string, ctrl controlMessage) error {
+	return SendUnicastMessage(target, s.nodeName, mustJSON(ctrl), false, session)
 }
 
 func mustJSON(ctrl controlMessage) []byte {
@@ -853,6 +872,16 @@ func requiredSigners(total int) int {
 func randomizedEnrollmentDelay() time.Duration {
 	rng := mrand.New(mrand.NewSource(time.Now().UnixNano()))
 	return time.Duration(rng.Intn(5)+1) * time.Second
+}
+
+func (s *TssServer) setLocked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked {
+		return false
+	}
+	s.locked = true
+	return true
 }
 
 func hostFromAddr(addr string) string {
