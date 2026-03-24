@@ -8,6 +8,7 @@ import (
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
+// InitializeDKG creates one distributed Ed25519 key-generation party for the local node.
 func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
 	var unSortedParties tss.UnSortedPartyIDs
 	var localParty *tss.PartyID
@@ -43,6 +44,7 @@ func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendM
 	return party, sortedParties
 }
 
+// handleProtocolMessages forwards outgoing DKG traffic and stores the resulting key share locally.
 func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh <-chan *eddsakeygen.LocalPartySaveData, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) {
 	for {
 		select {

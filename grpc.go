@@ -29,7 +29,9 @@ import (
 	"github.com/bnb-chain/tss-lib/v2/tss"
 	"github.com/ollelogdahl/concord"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -57,10 +59,11 @@ type TssServer struct {
 	isBootstrap   bool
 	chordNode     *concord.Concord
 
-	party         tss.Party
-	sortedParties []*tss.PartyID
-	saveData      *eddsakeygen.LocalPartySaveData
-	activeSigning tss.Party
+	party          tss.Party
+	sortedParties  []*tss.PartyID
+	saveData       *eddsakeygen.LocalPartySaveData
+	activeSigning  tss.Party
+	signingSession string
 
 	mu                sync.RWMutex
 	participants      []string
@@ -148,6 +151,8 @@ func SendUnicastMessage(targetNode string, localNode string, payload []byte, isB
 	return nil
 }
 
+// SendTssMessage routes either control traffic or TSS protocol messages.
+// Signing messages are matched against the currently active signing session.
 func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*pb.Ack, error) {
 	if strings.HasPrefix(msg.SessionId, "control:") {
 		return s.handleControlMessage(msg)
@@ -176,7 +181,7 @@ func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*p
 
 	targetParty := s.party
 	if msg.SessionId != "" {
-		targetParty = s.activeSigning
+		targetParty = s.getSigningParty(msg.SessionId)
 	}
 
 	if targetParty == nil {
@@ -260,6 +265,7 @@ func (s *TssServer) RegisterLocalNode() {
 	log.Printf("[%s] Failed to register with bootstrap after retries", s.nodeName)
 }
 
+// TriggerKeygenBroadcast freezes the currently known cluster membership into one DKG round.
 func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 	if s.isBootstrap {
 		s.memberMu.Lock()
@@ -362,6 +368,8 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	s.mu.Unlock()
 }
 
+// StartSigning is invoked on helper nodes before the bootstrap starts a threshold signing round.
+// Helpers accept at most one active signing session at a time.
 func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignRequest) (*pb.Ack, error) {
 	log.Printf("[%s] Internal start signal received for session %s", s.nodeName, req.SessionId)
 
@@ -374,6 +382,9 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 	if saveData == nil {
 		return nil, fmt.Errorf("keygen has not finished yet")
 	}
+	if !s.tryBeginSigningSession(req.SessionId, nil) {
+		return nil, status.Errorf(codes.ResourceExhausted, "node %s is busy with signing session %s", s.nodeName, s.currentSigningSession())
+	}
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
 		if isBroadcast {
@@ -383,10 +394,15 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 		}
 	}
 
-	party, _ := InitializeSigning(s.nodeName, req.Participants, sortedParties, saveData, threshold, req.DataToSign, sendMsg)
-	s.mu.Lock()
-	s.activeSigning = party
-	s.mu.Unlock()
+	party, endCh := InitializeSigning(s.nodeName, req.Participants, sortedParties, saveData, threshold, req.DataToSign, sendMsg)
+	s.setSigningParty(req.SessionId, party)
+	go func(sessionID string, completion <-chan *common.SignatureData) {
+		select {
+		case <-completion:
+		case <-time.After(90 * time.Second):
+		}
+		s.clearSigningParty(sessionID)
+	}(req.SessionId, endCh)
 
 	return &pb.Ack{}, nil
 }
@@ -443,6 +459,7 @@ func (s *TssServer) signCertificate(requester string, tbsBytes []byte) ([]byte, 
 	return s.assembleFinalCertificate(tbsBytes, sigData.Signature)
 }
 
+// runThresholdSignature coordinates one threshold signing round for a single certificate payload.
 func (s *TssServer) runThresholdSignature(sessionID string, participants []string, msgBytes []byte) (*common.SignatureData, error) {
 	s.mu.RLock()
 	saveData := s.saveData
@@ -459,23 +476,20 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 			continue
 		}
 
-		go func(target string) {
-			conn, err := grpc.NewClient(target+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
-			if err != nil {
-				log.Printf("Failed to connect to node %s for signing: %v", target, err)
-				return
-			}
-			defer conn.Close()
-			client := pb.NewTssTransportClient(conn)
-
-			if _, err := client.StartSigning(context.Background(), &pb.InternalSignRequest{
-				SessionId:    sessionID,
-				DataToSign:   msgBytes,
-				Participants: participants,
-			}); err != nil {
-				log.Printf("Failed to trigger node %s: %v", target, err)
-			}
-		}(p)
+		conn, err := grpc.NewClient(p+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to node %s for signing: %w", p, err)
+		}
+		client := pb.NewTssTransportClient(conn)
+		_, err = client.StartSigning(context.Background(), &pb.InternalSignRequest{
+			SessionId:    sessionID,
+			DataToSign:   msgBytes,
+			Participants: participants,
+		})
+		conn.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to trigger node %s for signing: %w", p, err)
+		}
 	}
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
@@ -487,9 +501,10 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 	}
 
 	party, endCh := InitializeSigning(s.nodeName, participants, sortedParties, saveData, threshold, msgBytes, sendMsg)
-	s.mu.Lock()
-	s.activeSigning = party
-	s.mu.Unlock()
+	if !s.tryBeginSigningSession(sessionID, party) {
+		return nil, fmt.Errorf("node %s is busy with signing session %s", s.nodeName, s.currentSigningSession())
+	}
+	defer s.clearSigningParty(sessionID)
 
 	select {
 	case sigData := <-endCh:
@@ -692,9 +707,6 @@ func (s *TssServer) installLeafCertificate(privKey ed25519.PrivateKey, certDER [
 	s.localPrivKey = privKey
 	s.localCertDER = append([]byte(nil), certDER...)
 	s.mu.Unlock()
-	if s.isBootstrap {
-		s.markCertificateIssued(s.nodeName)
-	}
 
 	log.Printf("[%s] Certificate saved to LDevID-%s.crt", s.nodeName, s.nodeName)
 	return nil
@@ -726,6 +738,8 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 	return template, nil
 }
 
+// createTBSBytes lets Go assemble a temporary certificate and then extracts only the
+// TBSCertificate bytes, which are the bytes the threshold CA actually signs.
 func (s *TssServer) createTBSBytes(template *x509.Certificate) ([]byte, error) {
 	dummyPubKey, dummyCAKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -757,6 +771,8 @@ func (s *TssServer) createTBSBytes(template *x509.Certificate) ([]byte, error) {
 	return tempCert.RawTBSCertificate, nil
 }
 
+// assembleFinalCertificate rebuilds the final X.509 certificate from the TBS bytes
+// and the raw Ed25519 threshold signature returned by tss-lib.
 func (s *TssServer) assembleFinalCertificate(tbsBytes []byte, signature []byte) ([]byte, error) {
 	type certificate struct {
 		Raw                asn1.RawContent
@@ -789,6 +805,8 @@ func (s *TssServer) selectSigningParticipants() []string {
 	return participants
 }
 
+// markCertificateIssued tracks completed leaf issuance on the bootstrap node and
+// triggers the global locked state once every participant has a certificate installed.
 func (s *TssServer) markCertificateIssued(nodeName string) {
 	if !s.isBootstrap {
 		return
@@ -844,6 +862,49 @@ func (s *TssServer) getParticipants() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]string(nil), s.participants...)
+}
+
+func (s *TssServer) getSigningParty(sessionID string) tss.Party {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.signingSession != sessionID {
+		return nil
+	}
+	return s.activeSigning
+}
+
+func (s *TssServer) setSigningParty(sessionID string, party tss.Party) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signingSession == sessionID {
+		s.activeSigning = party
+	}
+}
+
+func (s *TssServer) clearSigningParty(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signingSession == sessionID {
+		s.activeSigning = nil
+		s.signingSession = ""
+	}
+}
+
+func (s *TssServer) tryBeginSigningSession(sessionID string, party tss.Party) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signingSession != "" && s.signingSession != sessionID {
+		return false
+	}
+	s.signingSession = sessionID
+	s.activeSigning = party
+	return true
+}
+
+func (s *TssServer) currentSigningSession() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.signingSession
 }
 
 func (s *TssServer) sendControl(target string, session string, ctrl controlMessage) error {

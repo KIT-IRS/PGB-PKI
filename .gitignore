@@ -70,3 +70,6 @@ Testing/
 
 .DS_Store/
 .idea/
+
+# Go
+chord-pki

@@ -10,6 +10,7 @@ import (
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
+// InitializeSigning creates one Ed25519 threshold-signing party for a selected signer subset.
 func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []*tss.PartyID, keyDerivation *eddsakeygen.LocalPartySaveData, threshold int, msgBytes []byte, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) (tss.Party, chan *common.SignatureData) {
 	var signingParties []*tss.PartyID
 	var localParty *tss.PartyID
@@ -48,6 +49,7 @@ func InitializeSigning(localNodeID string, subsetNodeIDs []string, allParties []
 	return party, endCh
 }
 
+// handleSigningMessages forwards the protocol traffic produced by the local signing party.
 func handleSigningMessages(localNodeID string, outCh <-chan tss.Message, sendMsg func(dest string, wireBytes []byte, isBroadcast bool)) {
 	for msg := range outCh {
 		dest := msg.GetTo()

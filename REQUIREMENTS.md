@@ -19,6 +19,8 @@
 - Jeder Knoten erzeugt lokal einen eigenen Ed25519-Schlüssel und einen CSR.
 - Sobald ein Knoten das Root-Zertifikat besitzt, startet er nach einer zufälligen Wartezeit zwischen 1 und 5 Sekunden einen Zertifikatsrequest.
 - Die Zertifikate werden per Threshold signiert.
+- Pro Knoten wird dabei aktuell immer nur **eine** Signing-Session gleichzeitig verarbeitet.
+- Ist ein Helferknoten bereits mit einer Signing-Session beschäftigt, lehnt er neue Signing-Anfragen ab; der anfragende Knoten versucht es später erneut.
 - Das ausgestellte Leaf-Zertifikat wird als `LDevID-node-m.crt` gespeichert, der zugehörige private Schlüssel als `LDevID-node-m.key`.
 - Beide Dateien liegen im Container-Dateisystem unter `/root`.
 
@@ -31,3 +33,4 @@
 
 - Der echte Wechsel aller Transportkanäle auf mTLS ist **noch nicht implementiert**.
 - Aktuell existieren Root-CA und LDevID-Zertifikate bereits korrekt und können validiert werden, aber der laufende Netzwerkverkehr wird noch nicht vollständig auf mTLS umgestellt.
+- Die aktuelle Implementierung nutzt weiterhin ungesichertes gRPC für die Koordination von DKG, Threshold-Signing und Zertifikatsverteilung.
