@@ -8,7 +8,7 @@ Start the cluster from the project root:
 docker compose up --build
 ```
 
-This starts the bootstrap node `node1` and the joining nodes `node2` to `node5`.
+This starts the initial ring creator `node1` and the joining nodes `node2` to `node5`.
 
 ## Trigger threshold key generation
 
@@ -18,7 +18,7 @@ Open a second terminal and send `SIGUSR1` to one running node of your choice. Fo
 docker compose kill -s SIGUSR1 node1
 ```
 
-The initiating node becomes the coordinator for the membership walk and keygen preparation of that round.
+The initiating node becomes the epoch coordinator for that round.
 
 This triggers:
 
@@ -63,8 +63,17 @@ Quick verification test:
 openssl verify -CAfile chord-root-ca.crt LDevID-node1.crt
 ```
 
-## Notes
+## Architecture Notes
 
 - The current keygen start does not rely on a central member registry anymore. Instead, the initiating node discovers the participant set via a directed ring-walk over the current Chord successor chain.
 - `SIGUSR1` is no longer tied to `node1`; any node can initiate a keygen round once the ring has stabilized.
+- Internal PKI orchestration is still epoch-coordinator-based for one round at a time.
 - Threshold signing is intentionally limited to one active signing session per helper node. If a helper is busy, the requesting node waits and retries automatically.
+
+## Code Structure
+
+- [`grpc.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/grpc.go) contains the gRPC server shell, message routing and a few shared state helpers.
+- [`epoch.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/epoch.go) contains membership walk, epoch preparation and DKG start coordination.
+- [`signing_sessions.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/signing_sessions.go) contains threshold signing session orchestration.
+- [`certificates.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/certificates.go) contains root/leaf certificate handling and enrollment logic.
+- [`cmd/experiments/chord-bootstrap/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-bootstrap/main.go) and [`cmd/experiments/chord-node/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-node/main.go) are legacy local Chord experiments and not part of the main Docker flow.

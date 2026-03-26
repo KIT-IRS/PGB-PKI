@@ -21,7 +21,6 @@ func main() {
 	}
 	defer node.Stop()
 
-	// Join an existing cluster
 	ctx := context.Background()
 	if err := node.Join(ctx, "127.0.0.1:7946"); err != nil {
 		log.Fatal(err)

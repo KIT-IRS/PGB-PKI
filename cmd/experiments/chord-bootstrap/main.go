@@ -8,7 +8,6 @@ import (
 )
 
 func main() {
-	// Configure the node
 	config := concord.Config{
 		Name:     "node1",
 		BindAddr: "127.0.0.1:7946",
@@ -18,14 +17,12 @@ func main() {
 		},
 	}
 
-	// Create and start the node
 	node := concord.New(config)
 	if err := node.Start(); err != nil {
 		log.Fatal(err)
 	}
 	defer node.Stop()
 
-	// Create a new cluster
 	if err := node.Create(); err != nil {
 		log.Fatal(err)
 	}

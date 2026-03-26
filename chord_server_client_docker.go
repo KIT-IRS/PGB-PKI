@@ -20,18 +20,9 @@ func main() {
 	bindAddr := os.Getenv("BIND_ADDR")
 	advAddr := os.Getenv("ADV_ADDR")
 	joinAddr := os.Getenv("JOIN_ADDR")
-	bootstrapNode := os.Getenv("BOOTSTRAP_NODE")
 
 	if nodeName == "" || bindAddr == "" || advAddr == "" {
 		log.Fatal("NODE_NAME, BIND_ADDR and ADV_ADDR have to be set")
-	}
-
-	if bootstrapNode == "" {
-		if joinAddr == "" {
-			bootstrapNode = nodeName
-		} else {
-			bootstrapNode = hostFromAddr(joinAddr)
-		}
 	}
 
 	config := concord.Config{
@@ -49,7 +40,7 @@ func main() {
 	}
 	defer node.Stop()
 
-	grpcServer, tssHandler := StartGrpcServer("8046", nodeName, bootstrapNode, node)
+	grpcServer, tssHandler := StartGrpcServer("8046", nodeName, node)
 	defer grpcServer.GracefulStop()
 
 	if joinAddr == "" {
@@ -79,7 +70,7 @@ func main() {
 	time.Sleep(2 * time.Second)
 
 	autoStart := strings.EqualFold(os.Getenv("AUTO_START_KEYGEN"), "true")
-	if autoStart && tssHandler.isBootstrap {
+	if autoStart && joinAddr == "" {
 		go func() {
 			time.Sleep(8 * time.Second)
 			tssHandler.TriggerKeygenBroadcast("auto-start")
@@ -95,7 +86,7 @@ func main() {
 			log.Printf("[%s] Received SIGUSR1, triggering start keygen", nodeName)
 			tssHandler.TriggerKeygenBroadcast("signal")
 		case syscall.SIGUSR2:
-			log.Printf("[%s] Received SIGUSR2, triggering lock bootstrap", nodeName)
+			log.Printf("[%s] Received SIGUSR2, triggering epoch lock broadcast", nodeName)
 			tssHandler.TriggerLockBroadcast("signal")
 		default:
 			log.Printf("[%s] Killing Node...", nodeName)
