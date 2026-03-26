@@ -10,6 +10,52 @@ docker compose up --build
 
 This starts the initial ring creator `node1` and the joining nodes `node2` to `node5`.
 
+## Add more nodes without editing `docker-compose.yml`
+
+Additional nodes can be started manually in the same Docker network after the initial cluster is up.
+
+Example for adding `node6`:
+
+```bash
+docker run -d \
+  --name chord-pki-node6-1 \
+  --network chord-pki_default \
+  --network-alias node6 \
+  -e NODE_NAME=node6 \
+  -e BIND_ADDR=0.0.0.0:7946 \
+  -e ADV_ADDR=node6:7946 \
+  -e JOIN_ADDR=node1:7946 \
+  chord-pki-node1
+```
+
+Example for adding `node7`:
+
+```bash
+docker run -d \
+  --name chord-pki-node7-1 \
+  --network chord-pki_default \
+  --network-alias node7 \
+  -e NODE_NAME=node7 \
+  -e BIND_ADDR=0.0.0.0:7946 \
+  -e ADV_ADDR=node7:7946 \
+  -e JOIN_ADDR=node1:7946 \
+  chord-pki-node1
+```
+
+Important:
+
+- `NODE_NAME`, `--network-alias` and `ADV_ADDR` must describe the same node.
+- `ADV_ADDR` must be reachable by the other containers in the `chord-pki_default` network.
+- Do not reuse another node's `ADV_ADDR`. For example, `node7` must not advertise `node6:7946`.
+- Wait until the ring has stabilized before triggering `SIGUSR1`, otherwise the membership walk may start from an incomplete view.
+
+To inspect the manually added containers:
+
+```bash
+docker logs -f chord-pki-node6-1
+docker logs -f chord-pki-node7-1
+```
+
 ## Trigger threshold key generation
 
 Open a second terminal and send `SIGUSR1` to one running node of your choice. For example:
