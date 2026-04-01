@@ -194,14 +194,30 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 func (s *TssServer) selectSigningParticipants() []string {
 	s.mu.RLock()
 	participants := append([]string(nil), s.participants...)
+	localNode := s.nodeName
 	s.mu.RUnlock()
 
 	sort.Strings(participants)
 	required := requiredSigners(len(participants))
-	if len(participants) > required {
-		participants = participants[:required]
+	if len(participants) <= required {
+		return participants
 	}
-	return participants
+
+	selected := make([]string, 0, required)
+	selected = append(selected, localNode)
+
+	for _, participant := range participants {
+		if participant == localNode {
+			continue
+		}
+		selected = append(selected, participant)
+		if len(selected) == required {
+			break
+		}
+	}
+
+	sort.Strings(selected)
+	return selected
 }
 
 func (s *TssServer) getParticipants() []string {

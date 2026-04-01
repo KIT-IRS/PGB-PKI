@@ -11,6 +11,7 @@ FROM alpine:latest
 WORKDIR /root/
 
 COPY --from=builder /app/p2p-node .
+COPY smartcard-root-ca /etc/chord-pki/smartcard-root-ca
 
 RUN chmod +x ./p2p-node
 

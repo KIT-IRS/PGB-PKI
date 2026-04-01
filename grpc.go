@@ -22,12 +22,20 @@ import (
 )
 
 const (
-	controlSessionMembershipWalk = "control:membership-walk"
-	controlSessionPrepareEpoch   = "control:prepare-epoch"
-	controlSessionEpochAck       = "control:epoch-ack"
-	controlSessionStartKeygen    = "control:start-keygen"
-	controlSessionInstallRoot    = "control:install-root"
-	controlSessionLockEpoch      = "control:lock-epoch"
+	controlSessionMembershipWalk     = "control:membership-walk"
+	controlSessionPrepareEpoch       = "control:prepare-epoch"
+	controlSessionEpochAck           = "control:epoch-ack"
+	controlSessionStartKeygen        = "control:start-keygen"
+	controlSessionInstallRoot        = "control:install-root"
+	controlSessionLockEpoch          = "control:lock-epoch"
+	controlSessionJoinPolicyRequest  = "control:join-policy-request"
+	controlSessionJoinPolicyResult   = "control:join-policy-result"
+	controlSessionAdmissionOpen      = "control:admission-open"
+	controlSessionAdmissionChallenge = "control:admission-challenge"
+	controlSessionAdmissionComplete  = "control:admission-complete"
+	controlSessionAdmissionResult    = "control:admission-result"
+	controlSessionAdmissionReview    = "control:admission-review"
+	controlSessionAdmissionVote      = "control:admission-vote"
 )
 
 type participantInfo struct {
@@ -36,17 +44,29 @@ type participantInfo struct {
 }
 
 type controlMessage struct {
-	NodeName     string            `json:"node_name,omitempty"`
-	Address      string            `json:"address,omitempty"`
-	Reason       string            `json:"reason,omitempty"`
-	Participants []string          `json:"participants,omitempty"`
-	Threshold    int               `json:"threshold,omitempty"`
-	RootCertDER  []byte            `json:"root_cert_der,omitempty"`
-	WalkID       string            `json:"walk_id,omitempty"`
-	Initiator    string            `json:"initiator,omitempty"`
-	EpochID      string            `json:"epoch_id,omitempty"`
-	SnapshotHash string            `json:"snapshot_hash,omitempty"`
-	Membership   []participantInfo `json:"membership,omitempty"`
+	NodeName           string            `json:"node_name,omitempty"`
+	Address            string            `json:"address,omitempty"`
+	Reason             string            `json:"reason,omitempty"`
+	Participants       []string          `json:"participants,omitempty"`
+	Threshold          int               `json:"threshold,omitempty"`
+	RootCertDER        []byte            `json:"root_cert_der,omitempty"`
+	WalkID             string            `json:"walk_id,omitempty"`
+	Initiator          string            `json:"initiator,omitempty"`
+	EpochID            string            `json:"epoch_id,omitempty"`
+	SnapshotHash       string            `json:"snapshot_hash,omitempty"`
+	Membership         []participantInfo `json:"membership,omitempty"`
+	AdmissionID        string            `json:"admission_id,omitempty"`
+	EnrollmentCertPEM  []byte            `json:"enrollment_cert_pem,omitempty"`
+	Challenge          []byte            `json:"challenge,omitempty"`
+	ChallengeSignature []byte            `json:"challenge_signature,omitempty"`
+	Identity           string            `json:"identity,omitempty"`
+	TokenID            string            `json:"token_id,omitempty"`
+	LeafPublicKeyDER   []byte            `json:"leaf_public_key_der,omitempty"`
+	LeafSubject        string            `json:"leaf_subject,omitempty"`
+	FinalCertDER       []byte            `json:"final_cert_der,omitempty"`
+	JoinAllowed        bool              `json:"join_allowed,omitempty"`
+	Approved           bool              `json:"approved,omitempty"`
+	Error              string            `json:"error,omitempty"`
 }
 
 type epochState struct {
@@ -79,6 +99,8 @@ type TssServer struct {
 	currentMembership  []participantInfo
 	rootCertDER        []byte
 	rootCert           *x509.Certificate
+	smartcardRootCert  *x509.Certificate
+	smartcardRootPool  *x509.CertPool
 	localPrivKey       crypto.PrivateKey
 	localCertDER       []byte
 	enrollmentStarted  bool
@@ -97,6 +119,11 @@ type TssServer struct {
 
 	epochMu      sync.Mutex
 	pendingEpoch *epochState
+
+	admissionMu       sync.Mutex
+	pendingAdmissions map[string]*pendingAdmission
+	admissionTokens   map[string]bool
+	joinPolicy        bool
 }
 
 func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (*grpc.Server, *TssServer) {
@@ -107,10 +134,12 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 
 	s := grpc.NewServer()
 	tssServer := &TssServer{
-		nodeName:   nodeName,
-		chordNode:  chordNode,
-		issuedCert: map[string]bool{},
-		seenWalks:  map[string]bool{},
+		nodeName:          nodeName,
+		chordNode:         chordNode,
+		issuedCert:        map[string]bool{},
+		seenWalks:         map[string]bool{},
+		pendingAdmissions: map[string]*pendingAdmission{},
+		admissionTokens:   map[string]bool{},
 	}
 
 	pb.RegisterTssTransportServer(s, tssServer)
@@ -224,6 +253,22 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 		if s.setLocked() {
 			log.Printf("[%s] Node entered locked mode. Certificates are installed and future transport can use mTLS materials.", s.nodeName)
 		}
+	case controlSessionJoinPolicyRequest:
+		go s.handleJoinPolicyRequest(ctrl)
+	case controlSessionJoinPolicyResult:
+		go s.handleJoinPolicyResult(ctrl)
+	case controlSessionAdmissionOpen:
+		go s.handleAdmissionOpen(ctrl)
+	case controlSessionAdmissionChallenge:
+		go s.handleAdmissionChallenge(ctrl)
+	case controlSessionAdmissionComplete:
+		go s.handleAdmissionComplete(ctrl)
+	case controlSessionAdmissionResult:
+		go s.handleAdmissionResult(ctrl)
+	case controlSessionAdmissionReview:
+		go s.handleAdmissionReview(ctrl)
+	case controlSessionAdmissionVote:
+		go s.handleAdmissionVote(ctrl)
 	default:
 		return nil, fmt.Errorf("unknown control session: %s", msg.SessionId)
 	}

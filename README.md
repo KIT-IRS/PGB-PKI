@@ -13,6 +13,7 @@ This starts the initial ring creator `node1` and the joining nodes `node2` to `n
 ## Add more nodes without editing `docker-compose.yml`
 
 Additional nodes can be started manually in the same Docker network after the initial cluster is up.
+This free join path is only available before the cluster enters `locked`.
 
 Example for adding `node6`:
 
@@ -48,6 +49,8 @@ Important:
 - `ADV_ADDR` must be reachable by the other containers in the `chord-pki_default` network.
 - Do not reuse another node's `ADV_ADDR`. For example, `node7` must not advertise `node6:7946`.
 - Wait until the ring has stabilized before triggering `SIGUSR1`, otherwise the membership walk may start from an incomplete view.
+- Before the cluster is `locked`, `SIGUSR1` starts a new epoch/keygen round from the current membership snapshot.
+- `SIGUSR2` does not start keygen; it sends a manual lock broadcast.
 
 To inspect the manually added containers:
 
@@ -55,6 +58,55 @@ To inspect the manually added containers:
 docker logs -f chord-pki-node6-1
 docker logs -f chord-pki-node7-1
 ```
+
+After the cluster is locked, a new device can no longer join freely.
+It must first complete the post-lock admission flow with an externally issued enrollment certificate and matching private key.
+
+Example for adding `node6` with admission materials:
+
+```bash
+docker run -d \
+  --name chord-pki-node6-1 \
+  --network chord-pki_default \
+  --network-alias node6 \
+  -e NODE_NAME=node6 \
+  -e BIND_ADDR=0.0.0.0:7946 \
+  -e ADV_ADDR=node6:7946 \
+  -e JOIN_ADDR=node1:7946 \
+  -e USE_JOIN_CERT=true \
+  -e JOIN_CERT_PATH=/etc/chord-pki/join/enrollment.crt \
+  -e JOIN_KEY_PATH=/etc/chord-pki/join/enrollment.key \
+  -e JOIN_ENTRY_ADDR=node1:8046 \
+  -e JOIN_IDENTITY=node6 \
+  -e JOIN_TOKEN_ID=token-node6-001 \
+  -v "$(pwd)/join-materials/node6:/etc/chord-pki/join:ro" \
+  chord-pki-node1
+```
+
+Expected files inside the mounted directory:
+
+```text
+join-materials/node6/enrollment.crt
+join-materials/node6/enrollment.key
+```
+
+Behavior of this mode:
+
+- the container contacts the entry node over gRPC before the normal Chord join
+- it presents the enrollment certificate issued under `smartcard-root-ca`
+- the entry node returns a fresh challenge
+- the container signs that challenge with `enrollment.key`
+- existing threshold nodes independently perform a pre-issuance review
+- the entry node threshold-signs a normal internal `LDevID` if enough reviewers approve
+- the candidate installs `chord-root-ca.crt` and `LDevID-<node>.crt`
+- only after successful internal certificate installation does the normal `JOIN_ADDR` ring join continue
+
+If a node is started after `locked` without `USE_JOIN_CERT=true`, the cluster rejects the join before Chord membership is established.
+
+See also:
+
+- [`doc/joining_after_lock.md`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/doc/joining_after_lock.md)
+- [`doc/joining_after_lock.plantuml`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/doc/joining_after_lock.plantuml)
 
 ## Trigger threshold key generation
 
@@ -74,12 +126,25 @@ This triggers:
 - threshold-signed root CA creation
 - distribution of `chord-root-ca.crt`
 - issuance of `LDevID-<node>.crt` certificates for all nodes
+- automatic lock broadcast after all current epoch participants have received their `LDevID`
 
 To follow the logs:
 
 ```bash
 docker compose logs -f
 ```
+
+Manual lock override:
+
+```bash
+docker compose kill -s SIGUSR2 node1
+```
+
+Notes:
+
+- `SIGUSR1` starts a new round. It does not mean "just lock now".
+- In the normal happy path, locking happens automatically after the cluster has finished issuing all `LDevID` certificates for the current epoch.
+- `SIGUSR2` is only a manual override if you want to force the lock broadcast explicitly.
 
 ## Inspect generated certificates
 
@@ -109,11 +174,33 @@ Quick verification test:
 openssl verify -CAfile chord-root-ca.crt LDevID-node1.crt
 ```
 
+## Smartcard Root CA
+
+The image also carries a separate external trust anchor for post-lock enrollment verification.
+
+Place the PEM file at:
+
+```text
+smartcard-root-ca/smartcard-root-ca.crt
+```
+
+During `docker build`, that directory is copied into the container at:
+
+```text
+/etc/chord-pki/smartcard-root-ca
+```
+
+This `smartcard-root-ca` is intentionally separate from the dynamically generated `chord-root-ca.crt`.
+It is used to validate externally issued enrollment certificates for post-lock admission.
+It does not replace or modify the dynamically generated cluster root CA used for internal `LDevID` issuance.
+
 ## Architecture Notes
 
 - The current keygen start does not rely on a central member registry anymore. Instead, the initiating node discovers the participant set via a directed ring-walk over the current Chord successor chain.
 - `SIGUSR1` is no longer tied to `node1`; any node can initiate a keygen round once the ring has stabilized.
+- `SIGUSR2` is a separate manual lock trigger.
 - Internal PKI orchestration is still epoch-coordinator-based for one round at a time.
+- In the normal flow, the epoch coordinator locks the cluster automatically after all participants in the current epoch have received their `LDevID`.
 - Threshold signing is intentionally limited to one active signing session per helper node. If a helper is busy, the requesting node waits and retries automatically.
 
 ## Code Structure

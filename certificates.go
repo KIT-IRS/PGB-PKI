@@ -25,6 +25,34 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func (s *TssServer) loadSmartcardRootCA(path string) error {
+	rootPEM, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading %s failed: %w", path, err)
+	}
+
+	block, _ := pem.Decode(rootPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return fmt.Errorf("%s does not contain a PEM certificate", path)
+	}
+
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parsing smartcard root CA failed: %w", err)
+	}
+
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+
+	s.mu.Lock()
+	s.smartcardRootCert = cert
+	s.smartcardRootPool = pool
+	s.mu.Unlock()
+
+	log.Printf("[%s] Smartcard root CA loaded from %s", s.nodeName, path)
+	return nil
+}
+
 func (s *TssServer) generateAndBroadcastRootCertificate() {
 	for attempt := 1; attempt <= 10; attempt++ {
 		s.mu.RLock()
@@ -200,7 +228,7 @@ func (s *TssServer) buildLocalCSR() (ed25519.PrivateKey, []byte, error) {
 	return privKey, csrBytes, nil
 }
 
-func (s *TssServer) installLeafCertificate(privKey ed25519.PrivateKey, certDER []byte) error {
+func (s *TssServer) installLeafCertificate(privKey crypto.PrivateKey, certDER []byte) error {
 	s.mu.RLock()
 	rootCert := s.rootCert
 	s.mu.RUnlock()
@@ -296,9 +324,13 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("CSR signature invalid: %v", err)
 	}
 
-	template := &x509.Certificate{
+	return buildLeafCertificateTemplate(csr.Subject, csr.PublicKey), nil
+}
+
+func buildLeafCertificateTemplate(subject pkix.Name, publicKey any) *x509.Certificate {
+	return &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      csr.Subject,
+		Subject:      subject,
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().AddDate(1, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
@@ -306,10 +338,8 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-		PublicKey:             csr.PublicKey,
+		PublicKey:             publicKey,
 	}
-
-	return template, nil
 }
 
 // createTBSBytes lets Go assemble a temporary certificate and then extracts only the
