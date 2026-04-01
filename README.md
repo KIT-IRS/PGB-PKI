@@ -1,5 +1,10 @@
 # Chord PKI
 
+## Demo Fixtures
+
+The repository intentionally contains reproducible demo certificates and private keys under `demo/`.
+They exist only to demonstrate the post-lock admission flow locally and are not intended for real deployments.
+
 ## Start with Docker Compose
 
 Start the cluster from the project root:
@@ -79,15 +84,15 @@ docker run -d \
   -e JOIN_ENTRY_ADDR=node1:8046 \
   -e JOIN_IDENTITY=node6 \
   -e JOIN_TOKEN_ID=token-node6-001 \
-  -v "$(pwd)/join-materials/node6:/etc/chord-pki/join:ro" \
+  -v "$(pwd)/demo/join-materials/node6:/etc/chord-pki/join:ro" \
   chord-pki-node1
 ```
 
 Expected files inside the mounted directory:
 
 ```text
-join-materials/node6/enrollment.crt
-join-materials/node6/enrollment.key
+demo/join-materials/node6/enrollment.crt
+demo/join-materials/node6/enrollment.key
 ```
 
 Behavior of this mode:
@@ -177,11 +182,12 @@ openssl verify -CAfile chord-root-ca.crt LDevID-node1.crt
 ## Smartcard Root CA
 
 The image also carries a separate external trust anchor for post-lock enrollment verification.
+The repository keeps the demo smartcard materials under `demo/` so the admission flow can be reproduced easily.
 
 Place the PEM file at:
 
 ```text
-smartcard-root-ca/smartcard-root-ca.crt
+demo/smartcard-root-ca/smartcard-root-ca.crt
 ```
 
 During `docker build`, that directory is copied into the container at:

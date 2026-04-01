@@ -463,9 +463,26 @@ func randomizedEnrollmentDelay() time.Duration {
 func (s *TssServer) markWalkSeen(walkID string) bool {
 	s.walkMu.Lock()
 	defer s.walkMu.Unlock()
-	if s.seenWalks[walkID] {
+	now := time.Now()
+	for id, expiresAt := range s.seenWalks {
+		if !expiresAt.After(now) {
+			delete(s.seenWalks, id)
+		}
+	}
+	if expiresAt, exists := s.seenWalks[walkID]; exists && expiresAt.After(now) {
 		return true
 	}
-	s.seenWalks[walkID] = true
+	s.seenWalks[walkID] = now.Add(seenWalkTTL)
 	return false
+}
+
+func (s *TssServer) cleanupExpiredWalks(now time.Time) {
+	s.walkMu.Lock()
+	defer s.walkMu.Unlock()
+
+	for walkID, expiresAt := range s.seenWalks {
+		if !expiresAt.After(now) {
+			delete(s.seenWalks, walkID)
+		}
+	}
 }

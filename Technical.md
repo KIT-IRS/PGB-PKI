@@ -68,8 +68,8 @@
 - CSR requests are sent to the **current epoch coordinator**, not to a fixed bootstrap node.
 - Leaf certificates are threshold-signed by a subset of the epoch participants.
 - The resulting files are stored in the container filesystem under `/root`:
-  - `LDevID-node-<name>.crt`
-  - `LDevID-node-<name>.key`
+  - `LDevID-<name>.crt`
+  - `LDevID-<name>.key`
 
 ## Signing Session Policy
 

@@ -1,6 +1,9 @@
+This directory contains demo-only smartcard enrollment fixtures for the post-lock admission flow.
+They are intentionally kept in the repository to make the behavior easy to reproduce and are not meant for real deployments.
+
 Place the external smartcard trust anchor here as:
 
-`smartcard-root-ca/smartcard-root-ca.crt`
+`demo/smartcard-root-ca/smartcard-root-ca.crt`
 
 The Docker image copies this directory to:
 
@@ -13,12 +16,12 @@ It is separate from the dynamically generated cluster root CA used for internal 
 ### Generation of Smartcard Certificate
 
 ```
-openssl genpkey -algorithm ED25519 -out ../smartcard-root-private.key
+openssl genpkey -algorithm ED25519 -out smartcard-root-private.key
 ```
 
 ```
 openssl req -new -x509 \
-  -key ../smartcard-root-private.key \
+  -key smartcard-root-private.key \
   -out smartcard-root-ca.crt \
   -days 3650 \
   -subj "/C=DE/CN=Smartcard Root CA" \

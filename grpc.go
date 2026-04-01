@@ -38,6 +38,14 @@ const (
 	controlSessionAdmissionVote      = "control:admission-vote"
 )
 
+const (
+	seenWalkTTL                = 10 * time.Minute
+	admissionPendingTTL        = 2 * time.Minute
+	admissionCompletedTTL      = 30 * time.Second
+	cleanupSweepInterval       = 30 * time.Second
+	admissionTimeoutCleanupTTL = 5 * time.Second
+)
+
 type participantInfo struct {
 	NodeName string `json:"node_name,omitempty"`
 	Address  string `json:"address,omitempty"`
@@ -115,7 +123,7 @@ type TssServer struct {
 	signMu sync.Mutex
 
 	walkMu    sync.Mutex
-	seenWalks map[string]bool
+	seenWalks map[string]time.Time
 
 	epochMu      sync.Mutex
 	pendingEpoch *epochState
@@ -137,7 +145,7 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 		nodeName:          nodeName,
 		chordNode:         chordNode,
 		issuedCert:        map[string]bool{},
-		seenWalks:         map[string]bool{},
+		seenWalks:         map[string]time.Time{},
 		pendingAdmissions: map[string]*pendingAdmission{},
 		admissionTokens:   map[string]bool{},
 	}
@@ -150,7 +158,20 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 		}
 	}()
 
+	go tssServer.runCleanupLoop()
+
 	return s, tssServer
+}
+
+func (s *TssServer) runCleanupLoop() {
+	ticker := time.NewTicker(cleanupSweepInterval)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		now := time.Now()
+		s.cleanupExpiredWalks(now)
+		s.cleanupExpiredAdmissions(now)
+	}
 }
 
 func BroadcastMessage(allNodes []string, localNode string, payload []byte, sessionID string) {

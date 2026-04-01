@@ -33,6 +33,30 @@ type pendingAdmission struct {
 	Completed         bool
 	Approved          bool
 	ResultError       string
+	ExpiresAt         time.Time
+}
+
+func (s *TssServer) cleanupExpiredAdmissions(now time.Time) {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+
+	for id, pending := range s.pendingAdmissions {
+		if pending == nil || pending.ExpiresAt.IsZero() || pending.ExpiresAt.After(now) {
+			continue
+		}
+		delete(s.pendingAdmissions, id)
+	}
+}
+
+func (s *TssServer) setAdmissionExpiry(admissionID string, ttl time.Duration) {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+
+	pending := s.pendingAdmissions[admissionID]
+	if pending == nil {
+		return
+	}
+	pending.ExpiresAt = time.Now().Add(ttl)
 }
 
 func (s *TssServer) allowsOpenJoin() bool {
@@ -76,15 +100,17 @@ func (s *TssServer) handleJoinPolicyResult(ctrl controlMessage) {
 	pending := s.pendingAdmissions["join-policy:"+ctrl.NodeName]
 	if pending == nil {
 		pending = &pendingAdmission{
-			ID:      "join-policy:" + ctrl.NodeName,
-			Votes:   map[string]bool{},
-			Reasons: map[string]string{},
+			ID:        "join-policy:" + ctrl.NodeName,
+			Votes:     map[string]bool{},
+			Reasons:   map[string]string{},
+			ExpiresAt: time.Now().Add(admissionPendingTTL),
 		}
 		s.pendingAdmissions[pending.ID] = pending
 	}
 	pending.Completed = true
 	pending.Approved = ctrl.JoinAllowed
 	pending.ResultError = ctrl.Error
+	pending.ExpiresAt = time.Now().Add(admissionCompletedTTL)
 }
 
 func generateAdmissionChallenge() ([]byte, error) {
@@ -195,6 +221,7 @@ func (s *TssServer) StartAdmissionReview(applicantNode string, certPEM []byte, c
 		TokenID:           tokenID,
 		Votes:             map[string]bool{},
 		Reasons:           map[string]string{},
+		ExpiresAt:         time.Now().Add(admissionPendingTTL),
 	}
 
 	s.admissionMu.Lock()
@@ -250,6 +277,7 @@ func (s *TssServer) handleAdmissionOpen(ctrl controlMessage) {
 		TokenID:           ctrl.TokenID,
 		Votes:             map[string]bool{},
 		Reasons:           map[string]string{},
+		ExpiresAt:         time.Now().Add(admissionPendingTTL),
 	}
 
 	s.admissionMu.Lock()
@@ -280,10 +308,12 @@ func (s *TssServer) handleAdmissionChallenge(ctrl controlMessage) {
 			Votes:     map[string]bool{},
 			Reasons:   map[string]string{},
 			Challenge: append([]byte(nil), ctrl.Challenge...),
+			ExpiresAt: time.Now().Add(admissionPendingTTL),
 		}
 		s.pendingAdmissions[ctrl.AdmissionID] = pending
 	} else {
 		pending.Challenge = append([]byte(nil), ctrl.Challenge...)
+		pending.ExpiresAt = time.Now().Add(admissionPendingTTL)
 	}
 	s.admissionMu.Unlock()
 }
@@ -418,9 +448,10 @@ func (s *TssServer) handleAdmissionResult(ctrl controlMessage) {
 	pending := s.pendingAdmissions[ctrl.AdmissionID]
 	if pending == nil {
 		pending = &pendingAdmission{
-			ID:      ctrl.AdmissionID,
-			Votes:   map[string]bool{},
-			Reasons: map[string]string{},
+			ID:        ctrl.AdmissionID,
+			Votes:     map[string]bool{},
+			Reasons:   map[string]string{},
+			ExpiresAt: time.Now().Add(admissionCompletedTTL),
 		}
 		s.pendingAdmissions[ctrl.AdmissionID] = pending
 	}
@@ -429,6 +460,7 @@ func (s *TssServer) handleAdmissionResult(ctrl controlMessage) {
 	pending.ResultError = ctrl.Error
 	pending.FinalCertDER = append([]byte(nil), ctrl.FinalCertDER...)
 	pending.RootCertDER = append([]byte(nil), ctrl.RootCertDER...)
+	pending.ExpiresAt = time.Now().Add(admissionCompletedTTL)
 	s.admissionMu.Unlock()
 }
 
@@ -441,6 +473,7 @@ func (s *TssServer) completeAdmissionProof(admissionID string, signature []byte)
 	}
 	pending.ChallengeSig = append([]byte(nil), signature...)
 	pending.Completed = true
+	pending.ExpiresAt = time.Now().Add(admissionPendingTTL)
 	certPEM := append([]byte(nil), pending.EnrollmentCertPEM...)
 	challenge := append([]byte(nil), pending.Challenge...)
 	s.admissionMu.Unlock()
@@ -460,6 +493,7 @@ func (s *TssServer) completeAdmissionProof(admissionID string, signature []byte)
 	if pending != nil {
 		pending.LeafPublicKeyDER = append([]byte(nil), pubKeyDER...)
 		pending.LeafSubject = cert.Subject.CommonName
+		pending.ExpiresAt = time.Now().Add(admissionPendingTTL)
 	}
 	s.admissionMu.Unlock()
 	return pending, nil
@@ -534,6 +568,7 @@ func (s *TssServer) waitForAdmissionDecision(admissionID string, timeout time.Du
 		s.admissionMu.Unlock()
 
 		if time.Now().After(deadline) {
+			s.setAdmissionExpiry(admissionID, admissionTimeoutCleanupTTL)
 			return false, "admission decision timed out"
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -553,6 +588,7 @@ func (s *TssServer) waitForAdmissionChallenge(admissionID string, timeout time.D
 		s.admissionMu.Unlock()
 
 		if time.Now().After(deadline) {
+			s.setAdmissionExpiry(admissionID, admissionTimeoutCleanupTTL)
 			return nil, fmt.Errorf("timed out waiting for admission challenge")
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -575,6 +611,7 @@ func (s *TssServer) waitForAdmissionResult(admissionID string, timeout time.Dura
 		s.admissionMu.Unlock()
 
 		if time.Now().After(deadline) {
+			s.setAdmissionExpiry(admissionID, admissionTimeoutCleanupTTL)
 			return false, "", nil, nil, fmt.Errorf("timed out waiting for admission result")
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -634,6 +671,7 @@ func (s *TssServer) sendAdmissionResult(admissionID string, approved bool, reaso
 	if pending == nil {
 		return
 	}
+	s.setAdmissionExpiry(admissionID, admissionCompletedTTL)
 
 	resultCtrl := controlMessage{
 		AdmissionID:  admissionID,
