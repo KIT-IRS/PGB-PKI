@@ -15,10 +15,12 @@ import (
 	pb "chord-pki/mpc"
 
 	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
+	eddsaresharing "github.com/bnb-chain/tss-lib/v2/eddsa/resharing"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 	"github.com/ollelogdahl/concord"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -26,6 +28,15 @@ const (
 	controlSessionPrepareEpoch       = "control:prepare-epoch"
 	controlSessionEpochAck           = "control:epoch-ack"
 	controlSessionStartKeygen        = "control:start-keygen"
+	controlSessionReshareWalk        = "control:reshare-walk"
+	controlSessionPrepareReshare     = "control:prepare-reshare"
+	controlSessionReshareAck         = "control:reshare-ack"
+	controlSessionReshareChallenge   = "control:reshare-challenge"
+	controlSessionReshareProof       = "control:reshare-proof"
+	controlSessionReshareReview      = "control:reshare-review"
+	controlSessionReshareVote        = "control:reshare-vote"
+	controlSessionStartReshare       = "control:start-reshare"
+	controlSessionActivateReshare    = "control:activate-reshare"
 	controlSessionInstallRoot        = "control:install-root"
 	controlSessionLockEpoch          = "control:lock-epoch"
 	controlSessionJoinPolicyRequest  = "control:join-policy-request"
@@ -51,12 +62,23 @@ type participantInfo struct {
 	Address  string `json:"address,omitempty"`
 }
 
+type partyDescriptor struct {
+	NodeName string `json:"node_name,omitempty"`
+	Moniker  string `json:"moniker,omitempty"`
+	Key      []byte `json:"key,omitempty"`
+}
+
 type controlMessage struct {
 	NodeName           string            `json:"node_name,omitempty"`
 	Address            string            `json:"address,omitempty"`
+	Coordinator        string            `json:"coordinator,omitempty"`
 	Reason             string            `json:"reason,omitempty"`
+	OldParticipants    []string          `json:"old_participants,omitempty"`
 	Participants       []string          `json:"participants,omitempty"`
+	OldCommittee       []partyDescriptor `json:"old_committee,omitempty"`
+	NewCommittee       []partyDescriptor `json:"new_committee,omitempty"`
 	Threshold          int               `json:"threshold,omitempty"`
+	OldThreshold       int               `json:"old_threshold,omitempty"`
 	RootCertDER        []byte            `json:"root_cert_der,omitempty"`
 	WalkID             string            `json:"walk_id,omitempty"`
 	Initiator          string            `json:"initiator,omitempty"`
@@ -64,7 +86,9 @@ type controlMessage struct {
 	SnapshotHash       string            `json:"snapshot_hash,omitempty"`
 	Membership         []participantInfo `json:"membership,omitempty"`
 	AdmissionID        string            `json:"admission_id,omitempty"`
+	CandidateNode      string            `json:"candidate_node,omitempty"`
 	EnrollmentCertPEM  []byte            `json:"enrollment_cert_pem,omitempty"`
+	CertDER            []byte            `json:"cert_der,omitempty"`
 	Challenge          []byte            `json:"challenge,omitempty"`
 	ChallengeSignature []byte            `json:"challenge_signature,omitempty"`
 	Identity           string            `json:"identity,omitempty"`
@@ -86,17 +110,72 @@ type epochState struct {
 	Acks         map[string]bool
 }
 
+type reshareState struct {
+	ID              string
+	Hash            string
+	Coordinator     string
+	Candidates      []participantInfo
+	OldParticipants []string
+	OldThreshold    int
+	Threshold       int
+	ReviewStarted   bool
+	Acks            map[string]bool
+	Challenges      map[string][]byte
+	Proofs          map[string]*reshareProof
+	Votes           map[string]map[string]bool
+}
+
+type reshareProof struct {
+	CandidateNode string
+	CertDER       []byte
+	Challenge     []byte
+	Signature     []byte
+}
+
+type resharingActorRole string
+
+const (
+	resharingRoleCombined resharingActorRole = "combined"
+	resharingRoleOld      resharingActorRole = "old"
+	resharingRoleNew      resharingActorRole = "new"
+)
+
+type resharingActorState struct {
+	SessionID   string
+	Role        resharingActorRole
+	Party       tss.Party
+	OldPartyIDs []*tss.PartyID
+	NewPartyIDs []*tss.PartyID
+}
+
+type stagedReshareState struct {
+	SessionID       string
+	OldParticipants []string
+	Participants    []string
+	Threshold       int
+	ApprovedRoles   map[resharingActorRole]*stagedReshareRoleState
+	Activated       bool
+	ActivatedAt     time.Time
+}
+
+type stagedReshareRoleState struct {
+	Role     resharingActorRole
+	PartyIDs []*tss.PartyID
+	SaveData *eddsakeygen.LocalPartySaveData
+}
+
 type TssServer struct {
 	pb.UnimplementedTssTransportServer
 
 	nodeName  string
 	chordNode *concord.Concord
 
-	party          tss.Party
-	sortedParties  []*tss.PartyID
-	saveData       *eddsakeygen.LocalPartySaveData
-	activeSigning  tss.Party
-	signingSession string
+	party           tss.Party
+	sortedParties   []*tss.PartyID
+	saveData        *eddsakeygen.LocalPartySaveData
+	activeSigning   tss.Party
+	signingSession  string
+	resharingActors map[string]map[resharingActorRole]*resharingActorState
 
 	mu                 sync.RWMutex
 	participants       []string
@@ -113,6 +192,7 @@ type TssServer struct {
 	localCertDER       []byte
 	enrollmentStarted  bool
 	locked             bool
+	stagedReshares     map[string]*stagedReshareState
 
 	issuedMu   sync.Mutex
 	issuedCert map[string]bool
@@ -127,6 +207,9 @@ type TssServer struct {
 
 	epochMu      sync.Mutex
 	pendingEpoch *epochState
+
+	reshareMu      sync.Mutex
+	pendingReshare *reshareState
 
 	admissionMu       sync.Mutex
 	pendingAdmissions map[string]*pendingAdmission
@@ -148,6 +231,8 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 		seenWalks:         map[string]time.Time{},
 		pendingAdmissions: map[string]*pendingAdmission{},
 		admissionTokens:   map[string]bool{},
+		resharingActors:   map[string]map[resharingActorRole]*resharingActorState{},
+		stagedReshares:    map[string]*stagedReshareState{},
 	}
 
 	pb.RegisterTssTransportServer(s, tssServer)
@@ -213,9 +298,12 @@ func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*p
 	if strings.HasPrefix(msg.SessionId, "control:") {
 		return s.handleControlMessage(msg)
 	}
+	if strings.HasPrefix(msg.SessionId, "reshare-") {
+		return s.handleIncomingResharingMessage(msg)
+	}
 
 	var fromParty *tss.PartyID
-	for _, p := range s.sortedParties {
+	for _, p := range s.partyIDsForSession(msg.SessionId) {
 		if p.Id == msg.FromNode {
 			fromParty = p
 			break
@@ -226,7 +314,7 @@ func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*p
 		return nil, fmt.Errorf("unknown sender: %s", msg.FromNode)
 	}
 
-	parsedMsg, err := tss.ParseWireMessage(msg.Payload, fromParty, msg.IsBroadcast)
+	parsedMsg, err := parseSessionWireMessage(msg.SessionId, msg.Payload, fromParty, msg.IsBroadcast)
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +334,237 @@ func (s *TssServer) SendTssMessage(ctx context.Context, msg *pb.WireMessage) (*p
 	return &pb.Ack{}, nil
 }
 
+func (s *TssServer) handleIncomingResharingMessage(msg *pb.WireMessage) (*pb.Ack, error) {
+	deliveries, err := s.prepareResharingDeliveries(msg)
+	if err != nil {
+		if s.isCompletedResharingSession(msg.SessionId) {
+			return &pb.Ack{}, nil
+		}
+		return nil, err
+	}
+	if len(deliveries) == 0 {
+		if s.isCompletedResharingSession(msg.SessionId) {
+			return &pb.Ack{}, nil
+		}
+		return nil, fmt.Errorf("no local resharing actor matched message for session: %s", msg.SessionId)
+	}
+
+	for _, delivery := range deliveries {
+		targetParty := delivery.party
+		parsedMsg := delivery.msg
+		go func() {
+			if _, err := targetParty.Update(parsedMsg); err != nil {
+				log.Printf("Error updating resharing actor: %v", err)
+			}
+		}()
+	}
+
+	return &pb.Ack{}, nil
+}
+
+type resharingDelivery struct {
+	party tss.Party
+	msg   tss.ParsedMessage
+}
+
+func (s *TssServer) prepareResharingDeliveries(msg *pb.WireMessage) ([]resharingDelivery, error) {
+	actors := s.waitForResharingActors(msg.SessionId, 3*time.Second)
+	if len(actors) == 0 {
+		return nil, fmt.Errorf("no active resharing actor found for session: %s", msg.SessionId)
+	}
+
+	wire := new(tss.MessageWrapper)
+	if err := proto.Unmarshal(msg.Payload, wire); err != nil {
+		return nil, err
+	}
+	if wire.Message == nil {
+		return nil, fmt.Errorf("resharing message wrapper has no inner message")
+	}
+	inner, err := wire.Message.UnmarshalNew()
+	if err != nil {
+		return nil, err
+	}
+	content, ok := inner.(tss.MessageContent)
+	if !ok {
+		return nil, fmt.Errorf("resharing payload contained unknown message content")
+	}
+
+	targetRoles := resharingTargetRolesForContent(content, wire)
+	senderRole, err := resharingSenderRoleForContent(content)
+	if err != nil {
+		return nil, err
+	}
+
+	deliveries := make([]resharingDelivery, 0, len(targetRoles))
+	for _, role := range targetRoles {
+		actor := actors[role]
+		if actor == nil || actor.Party == nil {
+			continue
+		}
+		fromParty := resharingPartyIDForRole(actor, senderRole, msg.FromNode)
+		if fromParty == nil {
+			return nil, fmt.Errorf("unknown resharing sender %s for role %s in session %s", msg.FromNode, senderRole, msg.SessionId)
+		}
+		parsedMsg, err := parseSessionWireMessage(msg.SessionId, msg.Payload, fromParty, msg.IsBroadcast)
+		if err != nil {
+			return nil, err
+		}
+		deliveries = append(deliveries, resharingDelivery{
+			party: actor.Party,
+			msg:   parsedMsg,
+		})
+	}
+
+	return deliveries, nil
+}
+
+func (s *TssServer) isCompletedResharingSession(sessionID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sessionID == "" {
+		return false
+	}
+	if actors := s.resharingActors[sessionID]; len(actors) > 0 {
+		return false
+	}
+	_, ok := s.stagedReshares[sessionID]
+	return ok
+}
+
+func resharingTargetRolesForContent(content tss.MessageContent, wire *tss.MessageWrapper) []resharingActorRole {
+	if wire != nil && wire.IsToOldAndNewCommittees {
+		return []resharingActorRole{resharingRoleOld, resharingRoleNew}
+	}
+	if wire != nil && wire.IsToOldCommittee {
+		return []resharingActorRole{resharingRoleOld}
+	}
+	return []resharingActorRole{resharingRoleNew}
+}
+
+func resharingSenderRoleForContent(content tss.MessageContent) (resharingActorRole, error) {
+	switch content.(type) {
+	case *eddsaresharing.DGRound1Message:
+		return resharingRoleOld, nil
+	case *eddsaresharing.DGRound2Message:
+		return resharingRoleNew, nil
+	case *eddsaresharing.DGRound3Message1:
+		return resharingRoleOld, nil
+	case *eddsaresharing.DGRound3Message2:
+		return resharingRoleOld, nil
+	case *eddsaresharing.DGRound4Message:
+		return resharingRoleNew, nil
+	}
+	return "", fmt.Errorf("unsupported resharing message type: %T", content)
+}
+
+func resharingPartyIDForRole(actor *resharingActorState, role resharingActorRole, nodeName string) *tss.PartyID {
+	var partyIDs []*tss.PartyID
+	switch role {
+	case resharingRoleOld:
+		partyIDs = actor.OldPartyIDs
+	case resharingRoleNew:
+		partyIDs = actor.NewPartyIDs
+	default:
+		return nil
+	}
+	for _, partyID := range partyIDs {
+		if partyID != nil && partyID.Id == nodeName {
+			return partyID
+		}
+	}
+	return nil
+}
+
+func (s *TssServer) waitForResharingActors(sessionID string, timeout time.Duration) map[resharingActorRole]*resharingActorState {
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.RLock()
+		actors := s.resharingActors[sessionID]
+		if len(actors) > 0 {
+			copyActors := make(map[resharingActorRole]*resharingActorState, len(actors))
+			for role, actor := range actors {
+				copyActors[role] = actor
+			}
+			s.mu.RUnlock()
+			return copyActors
+		}
+		s.mu.RUnlock()
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func parseSessionWireMessage(sessionID string, payload []byte, from *tss.PartyID, isBroadcast bool) (tss.ParsedMessage, error) {
+	if strings.HasPrefix(sessionID, "reshare-") {
+		wire := new(tss.MessageWrapper)
+		if err := proto.Unmarshal(payload, wire); err != nil {
+			return nil, err
+		}
+		wire.From = from.MessageWrapper_PartyID
+		if wire.Message == nil {
+			return nil, fmt.Errorf("resharing message wrapper has no inner message")
+		}
+		msg, err := wire.Message.UnmarshalNew()
+		if err != nil {
+			return nil, err
+		}
+		content, ok := msg.(tss.MessageContent)
+		if !ok {
+			return nil, fmt.Errorf("resharing payload contained unknown message content")
+		}
+		meta := tss.MessageRouting{
+			From:                    from,
+			IsBroadcast:             wire.IsBroadcast,
+			IsToOldCommittee:        wire.IsToOldCommittee,
+			IsToOldAndNewCommittees: wire.IsToOldAndNewCommittees,
+		}
+		if wire.To != nil {
+			meta.To = make([]*tss.PartyID, len(wire.To))
+			for i, dest := range wire.To {
+				meta.To[i] = &tss.PartyID{MessageWrapper_PartyID: dest, Index: -1}
+			}
+		}
+		return tss.NewMessage(meta, content, wire), nil
+	}
+	return tss.ParseWireMessage(payload, from, isBroadcast)
+}
+
+func (s *TssServer) partyIDsForSession(sessionID string) []*tss.PartyID {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sessionID != "" {
+		if actors := s.resharingActors[sessionID]; len(actors) > 0 {
+			return flattenUniquePartyIDs(actors)
+		}
+	}
+	return append([]*tss.PartyID(nil), s.sortedParties...)
+}
+
+func flattenUniquePartyIDs(actors map[resharingActorRole]*resharingActorState) []*tss.PartyID {
+	if len(actors) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	combined := make([]*tss.PartyID, 0)
+	for _, actor := range actors {
+		if actor == nil {
+			continue
+		}
+		for _, partyIDs := range [][]*tss.PartyID{actor.OldPartyIDs, actor.NewPartyIDs} {
+			for _, partyID := range partyIDs {
+				if partyID == nil || partyID.Id == "" || seen[partyID.Id] {
+					continue
+				}
+				seen[partyID.Id] = true
+				combined = append(combined, partyID)
+			}
+		}
+	}
+	return combined
+}
+
 func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 	var ctrl controlMessage
 	if err := json.Unmarshal(msg.Payload, &ctrl); err != nil {
@@ -261,6 +580,24 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 		go s.handleEpochAck(ctrl)
 	case controlSessionStartKeygen:
 		go s.applyStartKeygen(ctrl)
+	case controlSessionReshareWalk:
+		go s.handleReshareWalk(msg, ctrl)
+	case controlSessionPrepareReshare:
+		go s.handleResharePreparation(ctrl)
+	case controlSessionReshareAck:
+		go s.handleReshareAck(ctrl)
+	case controlSessionReshareChallenge:
+		go s.handleReshareChallenge(ctrl)
+	case controlSessionReshareProof:
+		go s.handleReshareProof(ctrl)
+	case controlSessionReshareReview:
+		go s.handleReshareReview(ctrl)
+	case controlSessionReshareVote:
+		go s.handleReshareVote(ctrl)
+	case controlSessionStartReshare:
+		go s.applyStartReshare(ctrl)
+	case controlSessionActivateReshare:
+		go s.applyActivateReshare(ctrl)
 	case controlSessionInstallRoot:
 		if err := s.installRootCertificate(ctrl.RootCertDER); err != nil {
 			return nil, err

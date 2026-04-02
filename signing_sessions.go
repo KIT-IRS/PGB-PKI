@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log"
+	"math/rand"
 	"sort"
 	"time"
 
@@ -21,16 +22,19 @@ import (
 func (s *TssServer) waitForTargetParty(sessionID string, timeout time.Duration) tss.Party {
 	deadline := time.Now().Add(timeout)
 	for {
-		s.mu.RLock()
 		targetParty := s.party
 		if sessionID != "" {
+			s.mu.RLock()
 			if s.signingSession == sessionID {
 				targetParty = s.activeSigning
 			} else {
 				targetParty = nil
 			}
+			s.mu.RUnlock()
+			if targetParty == nil {
+				targetParty = s.activeResharingParty(sessionID)
+			}
 		}
-		s.mu.RUnlock()
 
 		if targetParty != nil {
 			return targetParty
@@ -206,13 +210,33 @@ func (s *TssServer) selectSigningParticipants() []string {
 	selected := make([]string, 0, required)
 	selected = append(selected, localNode)
 
+	others := make([]string, 0, len(participants)-1)
 	for _, participant := range participants {
-		if participant == localNode {
-			continue
+		if participant != localNode {
+			others = append(others, participant)
 		}
-		selected = append(selected, participant)
-		if len(selected) == required {
-			break
+	}
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(others), func(i, j int) {
+		others[i], others[j] = others[j], others[i]
+	})
+
+	needed := required - 1
+	if needed > len(others) {
+		needed = len(others)
+	}
+	selected = append(selected, others[:needed]...)
+
+	if len(selected) < required {
+		for _, participant := range participants {
+			if participant == localNode || containsString(selected, participant) {
+				continue
+			}
+			selected = append(selected, participant)
+			if len(selected) == required {
+				break
+			}
 		}
 	}
 

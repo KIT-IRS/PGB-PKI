@@ -118,7 +118,7 @@ func main() {
 	}
 
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGUSR1, syscall.SIGUSR2)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 
 	for sig := range sigChan {
 		switch sig {
@@ -128,6 +128,12 @@ func main() {
 		case syscall.SIGUSR2:
 			log.Printf("[%s] Received SIGUSR2, triggering epoch lock broadcast", nodeName)
 			tssHandler.TriggerLockBroadcast("signal")
+		case syscall.SIGHUP:
+			log.Printf("[%s] Received SIGHUP, triggering resharing discovery", nodeName)
+			tssHandler.TriggerReshareBroadcast("signal")
+		case syscall.SIGQUIT:
+			log.Printf("[%s] Received SIGQUIT, triggering resharing activation", nodeName)
+			tssHandler.TriggerReshareActivation("signal")
 		default:
 			log.Printf("[%s] Killing Node...", nodeName)
 			return

@@ -423,6 +423,29 @@ func membershipAddressForNode(membership []participantInfo, nodeName string) str
 	return ""
 }
 
+func filterMembershipByNames(membership []participantInfo, names []string) []participantInfo {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name != "" {
+			allowed[name] = true
+		}
+	}
+	filtered := make([]participantInfo, 0, len(names))
+	for _, participant := range membership {
+		if participant.NodeName != "" && allowed[participant.NodeName] {
+			filtered = append(filtered, participant)
+			delete(allowed, participant.NodeName)
+		}
+	}
+	for name := range allowed {
+		filtered = append(filtered, participantInfo{
+			NodeName: name,
+			Address:  name,
+		})
+	}
+	return filtered
+}
+
 func membershipHash(membership []participantInfo) string {
 	payload, err := json.Marshal(normalizeMembership(membership))
 	if err != nil {

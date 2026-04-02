@@ -200,6 +200,48 @@ This `smartcard-root-ca` is intentionally separate from the dynamically generate
 It is used to validate externally issued enrollment certificates for post-lock admission.
 It does not replace or modify the dynamically generated cluster root CA used for internal `LDevID` issuance.
 
+## Resharing After Lock
+
+Once the cluster is locked, a newly admitted node can be added to the threshold committee via resharing.
+
+The implemented flow is:
+
+- post-lock admission of the new node with external enrollment materials
+- ring-based resharing discovery over the current cluster
+- candidate proof collection
+- review and voting by the old shareholder committee
+- preparation of an approved new target committee
+- `tss-lib` resharing execution
+- staged storage of the new key share set
+- explicit activation of the staged key share set into the live committee state
+
+Important:
+
+- resharing with overlapping old/new committees now works
+- overlap nodes run two local resharing actors:
+  - `old` actor for the current shareholder role
+  - `new` actor for the future shareholder role
+- new-only nodes run only a `new` actor
+- resharing output is staged first and can then be activated explicitly cluster-wide
+
+Operationally, that means:
+
+- the crypto-plane resharing protocol completes successfully
+- each `new` actor receives a staged key share
+- each `old` actor finishes without a staged key share for the local node, which is expected
+- a later activation step switches `saveData`, `sortedParties`, `participants` and `threshold` to the reshared committee state
+- retired old-only nodes drop their local active share during activation
+
+For the current Docker demo setup:
+
+- `SIGHUP` triggers resharing discovery
+- `SIGQUIT` activates the newest staged resharing session
+
+See also:
+
+- [`doc/furtherSteps.md`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/doc/furtherSteps.md)
+- [`doc/resharing_with_ldevid_review.plantuml`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/doc/resharing_with_ldevid_review.plantuml)
+
 ## Architecture Notes
 
 - The current keygen start does not rely on a central member registry anymore. Instead, the initiating node discovers the participant set via a directed ring-walk over the current Chord successor chain.
@@ -208,6 +250,11 @@ It does not replace or modify the dynamically generated cluster root CA used for
 - Internal PKI orchestration is still epoch-coordinator-based for one round at a time.
 - In the normal flow, the epoch coordinator locks the cluster automatically after all participants in the current epoch have received their `LDevID`.
 - Threshold signing is intentionally limited to one active signing session per helper node. If a helper is busy, the requesting node waits and retries automatically.
+- Helper selection for threshold signing is now randomized per session instead of always taking the same alphabetically earliest subset. This makes post-activation verification of newly added committee members more realistic.
+- Resharing is now role-aware rather than node-centric. A physical node may host both an `old` and a `new` resharing actor in the same session.
+- The control plane distributes explicit old/new committee descriptors so even new-only nodes can resolve old-committee sender identities correctly.
+- Resharing transport is routed by actor role and explicit recipients, which is necessary for overlap nodes and local self-delivery between `old` and `new`.
+- Completed resharing output is staged first and then promoted into the live signing state by an explicit activation step.
 
 ## Code Structure
 
@@ -215,4 +262,6 @@ It does not replace or modify the dynamically generated cluster root CA used for
 - [`epoch.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/epoch.go) contains membership walk, epoch preparation and DKG start coordination.
 - [`signing_sessions.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/signing_sessions.go) contains threshold signing session orchestration.
 - [`certificates.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/certificates.go) contains root/leaf certificate handling and enrollment logic.
+- [`resharing.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/resharing.go) contains resharing discovery, candidate review, committee approval and session preparation.
+- [`resharing_party.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/resharing_party.go) contains role-aware `tss-lib` resharing actor startup, message emission and staged resharing output handling.
 - [`cmd/experiments/chord-bootstrap/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-bootstrap/main.go) and [`cmd/experiments/chord-node/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-node/main.go) are legacy local Chord experiments and not part of the main Docker flow.
