@@ -20,7 +20,7 @@ DEVICE_DIR="$BASE_DIR/join-materials/$DEVICE_NAME"
 mkdir -p "$CA_DIR"
 mkdir -p "$DEVICE_DIR"
 
-CA_KEY="$CA_DIR/smartcard-root-ca.key"
+CA_KEY="$CA_DIR/smartcard-root-private.key"
 CA_CRT="$CA_DIR/smartcard-root-ca.crt"
 
 DEVICE_KEY="$DEVICE_DIR/enrollment.key"
