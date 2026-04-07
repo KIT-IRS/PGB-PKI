@@ -21,6 +21,10 @@ run_join_node7_without_cert() {
     chord-pki-node1
 }
 
+run_docker_reset() {
+  docker rm -f $(docker ps -aq)
+}
+
 run_join_node6_with_cert() {
   (
     cd "$REPO_ROOT" || exit 1
@@ -81,7 +85,8 @@ run_activate_reshare() {
 }
 
 print_menu() {
-  echo "Bitte waehle eine Aktion:"
+  echo "Choose an option:"
+  echo "0) delete docker containers"
   echo "1) join node 7 without cert"
   echo "2) start keygen"
   echo "3) join node 6 with cert"
@@ -90,15 +95,32 @@ print_menu() {
   echo "6) join node 8 with cert"
 }
 
+print_usage() {
+  echo "Usage: $0 [0-6]" >&2
+  echo "Without argument start of interactive Menue." >&2
+}
+
 main() {
-  print_menu
-  printf "Auswahl [1-6]: "
-  read -r choice
+  if [ "$#" -gt 1 ]; then
+    print_usage
+    exit 1
+  fi
+
+  if [ "$#" -eq 1 ]; then
+    choice=$1
+  else
+    print_menu
+    printf "Auswahl [0-6]: "
+    read -r choice
+  fi
 
   case "$choice" in
+    0)
+      run_docker_reset
+      ;;
     1)
       run_join_node7_without_cert
-      ;;
+      ;;    
     2)
       run_start_keygen
       ;;

@@ -49,7 +49,7 @@ func (s *TssServer) loadSmartcardRootCA(path string) error {
 	s.smartcardRootPool = pool
 	s.mu.Unlock()
 
-	s.logInfo("cert", "smartcard_root_CA_loaded", F("path", path))
+	s.logDebug("cert", "smartcard_root_CA_loaded", F("path", path))
 	return nil
 }
 

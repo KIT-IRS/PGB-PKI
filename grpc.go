@@ -649,7 +649,6 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 				F("locked", true),
 				F("root_installed", true),
 				F("ldevid_installed", true),
-				F("mtls_enabled", false),
 			)
 		}
 	case controlSessionJoinPolicyRequest:
