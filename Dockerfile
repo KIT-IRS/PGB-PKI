@@ -15,4 +15,6 @@ COPY demo/smartcard-root-ca /etc/chord-pki/smartcard-root-ca
 
 RUN chmod +x ./p2p-node
 
+EXPOSE 8046 9090
+
 ENTRYPOINT ["./p2p-node"]

@@ -25,6 +25,47 @@ docker compose up --build
 ```
 
 This starts the initial ring creator `node1` and the joining nodes `node2` to `node5`.
+It also starts `prometheus` and `grafana` for the demo monitoring stack.
+
+## Monitoring Demo
+
+Each node now exposes:
+
+- `GET /healthz` on port `9090`
+- `GET /status` on port `9090`
+- `GET /metrics` on port `9090`
+
+Prometheus scrapes the node metrics every 5 seconds and Grafana provisions a ready-to-use dashboard automatically.
+
+Access the monitoring UI locally:
+
+```text
+Grafana:    http://localhost:3000
+Prometheus: http://localhost:9091
+```
+
+Default Grafana login:
+
+```text
+admin / admin
+```
+
+Useful direct checks:
+
+```bash
+docker compose exec node1 wget -qO- http://127.0.0.1:9090/status
+docker compose exec node1 wget -qO- http://127.0.0.1:9090/metrics
+```
+
+The dashboard focuses on:
+
+- node reachability
+- ring membership
+- root CA and LDevID installation
+- lock state
+- committee size and threshold
+- pending admission / resharing activity
+- simple phase transitions such as `joined`, `keygen`, `enrolled`, `locked`, `admission`, `reshare`
 
 ## Add more nodes without editing `docker-compose.yml`
 

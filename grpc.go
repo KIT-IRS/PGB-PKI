@@ -197,6 +197,7 @@ type TssServer struct {
 
 	nodeName  string
 	chordNode *concord.Concord
+	startedAt time.Time
 
 	party            tss.Party
 	activeCommittee  *committeeState
@@ -223,6 +224,19 @@ type TssServer struct {
 	enrollmentStarted  bool
 	locked             bool
 	stagedCommittees   map[string]*stagedReshareState
+	ringMember         bool
+	ringCreator        bool
+	joinTarget         string
+	metricsAddr        string
+	lastRingJoinAt     time.Time
+	lastKeygenStartAt  time.Time
+	lastDkgCompleteAt  time.Time
+	lastRootInstallAt  time.Time
+	lastLDevIDAt       time.Time
+	lastLockAt         time.Time
+	lastAdmissionAt    time.Time
+	lastReshareAt      time.Time
+	lastActivationAt   time.Time
 
 	issuedMu   sync.Mutex
 	issuedCert map[string]bool
@@ -257,6 +271,7 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 	tssServer := &TssServer{
 		nodeName:          nodeName,
 		chordNode:         chordNode,
+		startedAt:         time.Now(),
 		issuedCert:        map[string]bool{},
 		seenWalks:         map[string]time.Time{},
 		pendingAdmissions: map[string]*pendingAdmission{},
@@ -707,6 +722,7 @@ func (s *TssServer) setLocked() bool {
 		return false
 	}
 	s.locked = true
+	s.lastLockAt = time.Now()
 	return true
 }
 

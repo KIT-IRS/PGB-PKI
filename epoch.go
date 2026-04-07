@@ -185,6 +185,7 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	s.participants = append([]string(nil), participants...)
 	s.threshold = threshold
 	s.keygenStarted = true
+	s.lastKeygenStartAt = time.Now()
 	s.mu.Unlock()
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
@@ -204,6 +205,7 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 		partiesCopy := append([]*tss.PartyID(nil), s.sortedParties...)
 		committee := newCommitteeState(epochID, "", participantsCopy, thresholdCopy, partiesCopy, data)
 		s.activeCommittee = committee
+		s.lastDkgCompleteAt = time.Now()
 		s.mu.Unlock()
 		s.logInfo("dkg", "keyshare_stored")
 

@@ -576,6 +576,7 @@ func (s *TssServer) activateStagedReshare(sessionID string) ([]string, error) {
 	s.currentMembership = normalizeMembership(filterMembershipByNames(s.currentMembership, newParticipants))
 	state.Activated = true
 	state.ActivatedAt = time.Now()
+	s.lastActivationAt = state.ActivatedAt
 
 	if selfInNewCommittee {
 		s.logInfo("reshare", "activated",
@@ -745,6 +746,9 @@ func (s *TssServer) beginReshare(reshareID string, hash string, coordinator stri
 		Proofs:          map[string]*reshareProof{},
 		Votes:           map[string]map[string]bool{},
 	}
+	s.mu.Lock()
+	s.lastReshareAt = time.Now()
+	s.mu.Unlock()
 }
 
 func (s *TssServer) recordReshareAck(reshareID string, hash string, nodeName string) bool {

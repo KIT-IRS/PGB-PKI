@@ -126,6 +126,7 @@ func (s *TssServer) installRootCertificate(rootDER []byte) error {
 	s.mu.Lock()
 	s.rootCertDER = append([]byte(nil), rootDER...)
 	s.rootCert = cert
+	s.lastRootInstallAt = time.Now()
 	s.mu.Unlock()
 
 	if err := writeCertificatePEM("chord-root-ca.crt", rootDER); err != nil {
@@ -256,6 +257,7 @@ func (s *TssServer) installLeafCertificate(privKey crypto.PrivateKey, certDER []
 	s.mu.Lock()
 	s.localPrivKey = privKey
 	s.localCertDER = append([]byte(nil), certDER...)
+	s.lastLDevIDAt = time.Now()
 	s.mu.Unlock()
 
 	s.logInfo("cert", "ldevid_installed",

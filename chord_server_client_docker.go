@@ -41,9 +41,13 @@ func main() {
 	joinEntryAddr := os.Getenv("JOIN_ENTRY_ADDR")
 	joinIdentity := os.Getenv("JOIN_IDENTITY")
 	joinTokenID := os.Getenv("JOIN_TOKEN_ID")
+	metricsAddr := os.Getenv("METRICS_ADDR")
 
 	if nodeName == "" || bindAddr == "" || advAddr == "" {
 		log.Fatal("NODE_NAME, BIND_ADDR and ADV_ADDR have to be set")
+	}
+	if metricsAddr == "" {
+		metricsAddr = "0.0.0.0:9090"
 	}
 
 	config := concord.Config{
@@ -66,6 +70,13 @@ func main() {
 
 	grpcServer, tssHandler := StartGrpcServer("8046", nodeName, node)
 	defer grpcServer.GracefulStop()
+	tssHandler.setMetricsAddress(metricsAddr)
+
+	monitoringServer, err := StartMonitoringServer(metricsAddr, tssHandler)
+	if err != nil {
+		log.Fatalf("Error starting monitoring server: %v", err)
+	}
+	defer monitoringServer.Shutdown(context.Background())
 
 	if err := tssHandler.loadSmartcardRootCA(smartcardRootCAPath); err != nil {
 		log.Printf("[%s] Smartcard root CA not loaded: %v", nodeName, err)
@@ -75,6 +86,7 @@ func main() {
 		if err := node.Create(); err != nil {
 			log.Fatalf("Error creating the cluster: %v", err)
 		}
+		tssHandler.noteRingCreated()
 		LogInfo(nodeName, "cluster", "ring_created", F("bind_addr", bindAddr))
 	} else {
 		if !useJoinCert {
@@ -107,6 +119,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[%s] Could not join cluster: %v", nodeName, err)
 		}
+		tssHandler.noteJoinSucceeded(joinAddr)
 		LogInfo(nodeName, "cluster", "join_succeeded", F("join_addr", joinAddr))
 	}
 
@@ -259,11 +272,20 @@ func attemptAdmissionJoin(tssHandler *TssServer, nodeName string, entryAddr stri
 	if err := tssHandler.installLeafCertificate(privKey, finalCertDER); err != nil {
 		return fmt.Errorf("installing admission LDevID failed: %w", err)
 	}
+	if tssHandler.setLocked() {
+		LogInfo(nodeName, "cluster", "locked",
+			F("locked", true),
+			F("root_installed", true),
+			F("ldevid_installed", true),
+			F("reason", "post-lock-admission"),
+		)
+	}
 
 	LogInfo(nodeName, "admission", "approved",
 		F("admission_id", admissionID),
 		F("entry_addr", entryAddr),
 	)
+	tssHandler.noteAdmissionApproved()
 	return nil
 }
 
