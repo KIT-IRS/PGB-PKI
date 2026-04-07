@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"math/big"
 
@@ -58,25 +59,39 @@ func handleProtocolMessages(localNodeID string, outCh <-chan tss.Message, endCh 
 			}
 
 			if dest == nil {
-				log.Printf("Routing: Broadcast generated (Broadcast: %v, %d bytes)", routing.IsBroadcast, len(wireBytes))
+				LogDebug(localNodeID, "dkg", "routing_broadcast",
+					F("broadcast", routing.IsBroadcast),
+					F("bytes", len(wireBytes)),
+				)
 				sendMsg("", wireBytes, true)
 			} else {
-				log.Printf("Routing: Unicast generated to %v", dest[0].Id)
+				LogDebug(localNodeID, "dkg", "routing_unicast",
+					F("dest", dest[0].Id),
+					F("bytes", len(wireBytes)),
+				)
 				sendMsg(dest[0].Id, wireBytes, false)
 			}
 
 		case saveData := <-endCh:
-			log.Printf("[%s] DKG successfully completed!", localNodeID)
-			log.Printf("[%s] Public Key (X): %x", localNodeID, saveData.EDDSAPub.X().Bytes())
-			log.Printf("[%s] Public Key (Y): %x", localNodeID, saveData.EDDSAPub.Y().Bytes())
+			LogInfo(localNodeID, "dkg", "completed")
+			LogDebug(localNodeID, "dkg", "public_key",
+				F("public_key_x", fmt.Sprintf("%x", saveData.EDDSAPub.X().Bytes())),
+				F("public_key_y", fmt.Sprintf("%x", saveData.EDDSAPub.Y().Bytes())),
+			)
 
 			if saveData.Xi != nil {
-				log.Printf("[%s] DEBUG: Private share (Xi) exists. Share fingerprint: %x",
-					localNodeID, saveData.Xi.Text(16)[:8])
+				fingerprint := saveData.Xi.Text(16)
+				if len(fingerprint) > 8 {
+					fingerprint = fingerprint[:8]
+				}
+				LogDebug(localNodeID, "dkg", "private_share_present",
+					F("share_fingerprint", fingerprint),
+				)
 			}
 
-			log.Printf("[%s] DEBUG: Number of peer public shares stored: %d",
-				localNodeID, len(saveData.Ks))
+			LogDebug(localNodeID, "dkg", "peer_shares_stored",
+				F("count", len(saveData.Ks)),
+			)
 
 			onFinished(saveData)
 			return

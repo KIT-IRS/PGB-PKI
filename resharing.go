@@ -172,12 +172,23 @@ func (s *TssServer) handleReshareAck(ctrl controlMessage) {
 func (s *TssServer) applyStartReshare(ctrl controlMessage) {
 	newParticipants := append([]string(nil), ctrl.Participants...)
 	oldParticipants := append([]string(nil), ctrl.OldParticipants...)
-	log.Printf("[%s] Resharing session %s prepared. Old committee=%v, new target committee=%v, proposed threshold=%d", s.nodeName, ctrl.EpochID, oldParticipants, newParticipants, ctrl.Threshold)
+	s.logDebug("reshare", "prepared",
+		F("session", ctrl.EpochID),
+		F("old_committee", oldParticipants),
+		F("new_committee", newParticipants),
+		F("threshold", ctrl.Threshold),
+	)
 	if containsString(oldParticipants, s.nodeName) && !containsString(newParticipants, s.nodeName) {
-		log.Printf("[%s] Local node is part of the old committee only and would retire its share after a successful future resharing run", s.nodeName)
+		s.logDebug("reshare", "local_role",
+			F("session", ctrl.EpochID),
+			F("role", "old_only"),
+		)
 	}
 	if !containsString(oldParticipants, s.nodeName) && containsString(newParticipants, s.nodeName) {
-		log.Printf("[%s] Local node is a new target participant only and would receive its first share after a successful future resharing run", s.nodeName)
+		s.logDebug("reshare", "local_role",
+			F("session", ctrl.EpochID),
+			F("role", "new_only"),
+		)
 	}
 	go s.startResharingParty(ctrl.EpochID, ctrl.OldCommittee, oldParticipants, ctrl.OldThreshold, ctrl.NewCommittee, newParticipants, ctrl.Threshold)
 }
@@ -307,9 +318,19 @@ func (s *TssServer) activateStagedReshare(sessionID string) ([]string, error) {
 	state.ActivatedAt = time.Now()
 
 	if selfInNewCommittee {
-		log.Printf("[%s] Activated reshared key set from session %s. New active committee=%v, threshold=%d", s.nodeName, sessionID, newParticipants, state.Threshold)
+		s.logInfo("reshare", "activated",
+			F("session", sessionID),
+			F("new_committee", newParticipants),
+			F("threshold", state.Threshold),
+			F("retired_local_share", false),
+		)
 	} else {
-		log.Printf("[%s] Activated reshared committee session %s and retired the local key share. New active committee=%v, threshold=%d", s.nodeName, sessionID, newParticipants, state.Threshold)
+		s.logInfo("reshare", "activated",
+			F("session", sessionID),
+			F("new_committee", newParticipants),
+			F("threshold", state.Threshold),
+			F("retired_local_share", true),
+		)
 	}
 
 	return targets, nil
@@ -357,7 +378,11 @@ func (s *TssServer) handleReshareChallenge(ctrl controlMessage) {
 		log.Printf("[%s] Failed sending resharing proof for %s to %s: %v", s.nodeName, ctrl.EpochID, target, err)
 		return
 	}
-	log.Printf("[%s] Returned resharing proof for candidate %s in session %s", s.nodeName, s.nodeName, ctrl.EpochID)
+	s.logDebug("reshare", "proof_returned",
+		F("session", ctrl.EpochID),
+		F("candidate", s.nodeName),
+		F("certificate_valid", true),
+	)
 }
 
 func (s *TssServer) handleReshareProof(ctrl controlMessage) {
@@ -366,8 +391,14 @@ func (s *TssServer) handleReshareProof(ctrl controlMessage) {
 	}
 
 	approved, reason := s.evaluateReshareCandidateProof(ctrl.CandidateNode, ctrl.CertDER, ctrl.Challenge, ctrl.ChallengeSignature)
+	s.logDebug("reshare", "certificate_evaluated",
+		F("session", ctrl.EpochID),
+		F("candidate", ctrl.CandidateNode),
+		F("reviewer", s.nodeName),
+		F("certificate_valid", approved),
+		F("reason", reason),
+	)
 	if !approved {
-		log.Printf("[%s] Resharing proof for candidate %s rejected locally: %s", s.nodeName, ctrl.CandidateNode, reason)
 		s.recordReshareProof(ctrl.EpochID, ctrl.CandidateNode, nil)
 		s.recordReshareVote(ctrl.EpochID, ctrl.CandidateNode, s.nodeName, false, reason)
 		s.maybeFinalizeReshareVotes(ctrl.EpochID)
@@ -386,7 +417,6 @@ func (s *TssServer) handleReshareProof(ctrl controlMessage) {
 	ctrl.Coordinator = s.nodeName
 	ctrl.OldParticipants = s.oldParticipantsForReshare(ctrl.EpochID)
 	s.broadcastControlToNodes(s.oldParticipantsForReshare(ctrl.EpochID), controlSessionReshareReview, ctrl)
-	log.Printf("[%s] Resharing proof for candidate %s verified locally; broadcasting review to old committee", s.nodeName, ctrl.CandidateNode)
 	s.maybeFinalizeReshareVotes(ctrl.EpochID)
 }
 
@@ -402,6 +432,13 @@ func (s *TssServer) handleReshareReview(ctrl controlMessage) {
 		return
 	}
 	approved, reason := s.evaluateReshareCandidateProof(ctrl.CandidateNode, ctrl.CertDER, ctrl.Challenge, ctrl.ChallengeSignature)
+	s.logDebug("reshare", "certificate_evaluated",
+		F("session", ctrl.EpochID),
+		F("candidate", ctrl.CandidateNode),
+		F("reviewer", s.nodeName),
+		F("certificate_valid", approved),
+		F("reason", reason),
+	)
 	vote := controlMessage{
 		EpochID:       ctrl.EpochID,
 		CandidateNode: ctrl.CandidateNode,
@@ -420,7 +457,6 @@ func (s *TssServer) handleReshareReview(ctrl controlMessage) {
 		log.Printf("[%s] Failed sending resharing vote for candidate %s to %s: %v", s.nodeName, ctrl.CandidateNode, target, err)
 		return
 	}
-	log.Printf("[%s] Resharing review for candidate %s recorded locally (approved=%t)", s.nodeName, ctrl.CandidateNode, approved)
 }
 
 func (s *TssServer) handleReshareVote(ctrl controlMessage) {
@@ -482,9 +518,33 @@ func (s *TssServer) recordReshareVote(reshareID string, candidate string, voter 
 
 	approvedCount, rejectedCount := countAdmissionVotes(s.pendingReshare.Votes[candidate])
 	required := requiredSigners(len(s.pendingReshare.OldParticipants))
-	log.Printf("[%s] Resharing review vote for candidate %s from %s recorded (approved=%t, approvals=%d, rejections=%d, required=%d)", s.nodeName, candidate, voter, approved, approvedCount, rejectedCount, required)
-	if reason != "" && !approved {
-		log.Printf("[%s] Resharing review rejection reason for candidate %s from %s: %s", s.nodeName, candidate, voter, reason)
+	s.logDebug("reshare", "review_recorded",
+		F("session", reshareID),
+		F("candidate", candidate),
+		F("reviewer", voter),
+		F("approved", approved),
+		F("certificate_valid", approved),
+		F("approvals", approvedCount),
+		F("rejections", rejectedCount),
+		F("required", required),
+		F("reason", reason),
+	)
+	if approvedCount == required {
+		s.logInfo("reshare", "candidate_approved",
+			F("session", reshareID),
+			F("candidate", candidate),
+			F("approvals", approvedCount),
+			F("required", required),
+		)
+	}
+	if rejectedCount == len(s.pendingReshare.OldParticipants)-required+1 {
+		s.logInfo("reshare", "candidate_rejected",
+			F("session", reshareID),
+			F("candidate", candidate),
+			F("rejections", rejectedCount),
+			F("required", required),
+			F("reason", reason),
+		)
 	}
 }
 
@@ -518,7 +578,7 @@ func (s *TssServer) maybeStartPreparedReshare(reshareID string) {
 	reshareIDCopy := s.pendingReshare.ID
 	s.reshareMu.Unlock()
 
-	log.Printf("[%s] Resharing session %s acknowledged by all old/new participants, starting candidate proof collection", s.nodeName, reshareIDCopy)
+	s.logDebug("reshare", "proof_collection_started", F("session", reshareIDCopy))
 	for _, candidate := range candidates {
 		challenge, err := generateAdmissionChallenge()
 		if err != nil {
@@ -596,7 +656,12 @@ func (s *TssServer) maybeFinalizeReshareVotes(reshareID string) {
 		Threshold:       threshold,
 	}
 
-	log.Printf("[%s] Resharing review complete for session %s. Approved new target committee=%v, old committee=%v, proposed threshold=%d", s.nodeName, reshareID, approvedNames, oldParticipants, threshold)
+	s.logInfo("reshare", "committee_approved",
+		F("session", reshareID),
+		F("new_committee", approvedNames),
+		F("old_committee", oldParticipants),
+		F("threshold", threshold),
+	)
 	s.applyStartReshare(ctrl)
 	s.broadcastControlToNodes(uniqueSortedStrings(append(approvedNames, oldParticipants...)), controlSessionStartReshare, ctrl)
 }

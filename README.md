@@ -276,3 +276,17 @@ See also:
 - [`resharing.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/resharing.go) contains resharing discovery, candidate review, committee approval and session preparation.
 - [`resharing_party.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/resharing_party.go) contains role-aware `tss-lib` resharing actor startup, message emission and staged resharing output handling.
 - [`cmd/experiments/chord-bootstrap/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-bootstrap/main.go) and [`cmd/experiments/chord-node/main.go`](/Users/malte/Documents/Thesis/IRS-Git/chord-pki/cmd/experiments/chord-node/main.go) are legacy local Chord experiments and not part of the main Docker flow.
+
+## Current Limits
+
+- The running demo still uses unsecured gRPC for internal coordination traffic. Real mTLS transport is not implemented yet.
+- Coordinator-style orchestration still exists per epoch even though key generation and signing are threshold-based.
+- Membership walk, epoch acknowledgement and activation handling are still optimized for the happy-path demo and could use stronger recovery semantics.
+- Post-lock admission works, but consumed `token_id` state is currently not persisted across a full restart.
+- Staged resharing output is currently held in runtime memory and is not yet restart-safe.
+
+## Operational Notes
+
+- Certificates and private keys are written into the container filesystem under `/root` and are lost when containers are recreated unless explicit volumes are added.
+- The main supported runtime path is the Go Docker flow from this README.
+

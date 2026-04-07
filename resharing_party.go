@@ -275,16 +275,32 @@ func (s *TssServer) startResharingActor(sessionID string, role resharingActorRol
 		return
 	}
 	s.setResharingActor(sessionID, role, party, oldPartyIDs, newPartyIDs)
-	log.Printf("[%s] Starting tss-lib resharing actor %s for session %s local_party=%s (old committee=%v, new committee=%v, old threshold=%d, new threshold=%d)", s.nodeName, role, sessionID, resharingPartyLabel(party), oldParticipants, newParticipants, oldThreshold, newThreshold)
+	s.logDebug("reshare", "actor_started",
+		F("session", sessionID),
+		F("role", role),
+		F("local_party", resharingPartyLabel(party)),
+		F("old_committee", oldParticipants),
+		F("new_committee", newParticipants),
+		F("old_threshold", oldThreshold),
+		F("new_threshold", newThreshold),
+	)
 
 	go func() {
 		defer s.clearResharingActor(sessionID, role)
 		select {
 		case saveData := <-endCh:
 			if saveData != nil && saveData.Xi != nil {
-				log.Printf("[%s] Resharing actor %s for session %s completed with a staged key share", s.nodeName, role, sessionID)
+				s.logDebug("reshare", "actor_completed",
+					F("session", sessionID),
+					F("role", role),
+					F("staged_share", true),
+				)
 			} else {
-				log.Printf("[%s] Resharing actor %s for session %s completed without a staged key share for the local node", s.nodeName, role, sessionID)
+				s.logDebug("reshare", "actor_completed",
+					F("session", sessionID),
+					F("role", role),
+					F("staged_share", false),
+				)
 			}
 			s.stageResharedData(sessionID, role, oldParticipants, newParticipants, newThreshold, newPartyIDs, saveData)
 		case <-time.After(90 * time.Second):

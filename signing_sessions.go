@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
-	"log"
 	"math/rand"
 	"sort"
 	"time"
@@ -49,7 +48,10 @@ func (s *TssServer) waitForTargetParty(sessionID string, timeout time.Duration) 
 // StartSigning is invoked on helper nodes before the epoch coordinator starts a threshold signing round.
 // Helpers accept at most one active signing session at a time.
 func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignRequest) (*pb.Ack, error) {
-	log.Printf("[%s] Internal start signal received for session %s", s.nodeName, req.SessionId)
+	s.logDebug("signing", "helper_session_started",
+		F("session", req.SessionId),
+		F("participants", req.Participants),
+	)
 
 	s.mu.RLock()
 	saveData := s.saveData
@@ -130,6 +132,11 @@ func (s *TssServer) signCertificate(requester string, tbsBytes []byte) ([]byte, 
 	if len(participants) == 0 {
 		return nil, fmt.Errorf("no signing participants available")
 	}
+	s.logDebug("signing", "helper_selected",
+		F("session", sessionID),
+		F("requester", requester),
+		F("participants", participants),
+	)
 
 	sigData, err := s.runThresholdSignature(sessionID, participants, tbsBytes)
 	if err != nil {
@@ -188,7 +195,7 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 
 	select {
 	case sigData := <-endCh:
-		log.Printf("[%s] Threshold signing finished for session %s", s.nodeName, sessionID)
+		s.logInfo("signing", "session_completed", F("session", sessionID))
 		return sigData, nil
 	case <-time.After(60 * time.Second):
 		return nil, fmt.Errorf("signing session %s timed out", sessionID)

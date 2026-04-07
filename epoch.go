@@ -20,7 +20,7 @@ func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 	s.mu.RLock()
 	if s.keygenStarted {
 		s.mu.RUnlock()
-		log.Printf("[%s] DKG already started, ignoring duplicate start trigger", s.nodeName)
+		s.logDebug("epoch", "start_trigger_ignored", F("reason", "keygen_already_started"))
 		return
 	}
 	s.mu.RUnlock()
@@ -45,7 +45,11 @@ func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 		return
 	}
 
-	log.Printf("[%s] Starting membership walk %s via successor %s", s.nodeName, walkID, nextHop)
+	s.logInfo("epoch", "membership_walk_started",
+		F("walk_id", walkID),
+		F("successor", nextHop),
+		F("reason", reason),
+	)
 	if err := s.sendControl(nextHop, controlSessionMembershipWalk, ctrl); err != nil {
 		log.Printf("[%s] Failed to forward membership walk: %v", s.nodeName, err)
 	}
@@ -106,7 +110,12 @@ func (s *TssServer) finalizeMembershipWalk(ctrl controlMessage) {
 		Reason:       ctrl.Reason,
 	}
 
-	log.Printf("[%s] Membership walk %s completed with participants %v (required signers: %d)", s.nodeName, ctrl.WalkID, participantNames, required)
+	s.logInfo("epoch", "membership_walk_completed",
+		F("walk_id", ctrl.WalkID),
+		F("epoch_id", epochID),
+		F("participants", participantNames),
+		F("required_signers", required),
+	)
 	s.broadcastControlToMembership(membership, controlSessionPrepareEpoch, snapshot)
 	s.maybeStartPreparedEpoch(epochID)
 }
@@ -169,7 +178,7 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	s.mu.Lock()
 	if s.saveData != nil || s.keygenStarted {
 		s.mu.Unlock()
-		log.Printf("[%s] DKG already started, ignoring duplicate start", s.nodeName)
+		s.logDebug("dkg", "start_ignored", F("reason", "already_started"))
 		return
 	}
 	s.participants = append([]string(nil), participants...)
@@ -189,7 +198,7 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 		s.mu.Lock()
 		s.saveData = data
 		s.mu.Unlock()
-		log.Printf("[%s] Local keyshare stored", s.nodeName)
+		s.logInfo("dkg", "keyshare_stored")
 
 		if s.isEpochCoordinator() {
 			go func() {
@@ -199,7 +208,10 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 		}
 	}
 
-	log.Printf("[%s] Starting threshold keygen with participants %v and threshold %d", s.nodeName, participants, threshold)
+	s.logInfo("dkg", "started",
+		F("participants", participants),
+		F("threshold", threshold),
+	)
 	party, sortedParties := InitializeDKG(s.nodeName, participants, threshold, sendMsg, onDkgFinished)
 
 	s.mu.Lock()
@@ -272,7 +284,11 @@ func (s *TssServer) maybeStartPreparedEpoch(epochID string) {
 		Participants: participants,
 		Threshold:    threshold,
 	}
-	log.Printf("[%s] Broadcasting start keygen for participants %v (required signers: %d)", s.nodeName, participants, threshold+1)
+	s.logInfo("epoch", "keygen_broadcast",
+		F("epoch_id", epochID),
+		F("participants", participants),
+		F("required_signers", threshold+1),
+	)
 	s.applyStartKeygen(ctrl)
 	s.broadcastControlToMembership(membership, controlSessionStartKeygen, ctrl)
 }

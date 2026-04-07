@@ -609,7 +609,12 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 			return &pb.Ack{}, nil
 		}
 		if s.setLocked() {
-			log.Printf("[%s] Node entered locked mode. Certificates are installed and future transport can use mTLS materials.", s.nodeName)
+			s.logInfo("cluster", "locked",
+				F("locked", true),
+				F("root_installed", true),
+				F("ldevid_installed", true),
+				F("mtls_enabled", false),
+			)
 		}
 	case controlSessionJoinPolicyRequest:
 		go s.handleJoinPolicyRequest(ctrl)

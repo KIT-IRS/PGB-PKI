@@ -49,7 +49,7 @@ func (s *TssServer) loadSmartcardRootCA(path string) error {
 	s.smartcardRootPool = pool
 	s.mu.Unlock()
 
-	log.Printf("[%s] Smartcard root CA loaded from %s", s.nodeName, path)
+	s.logInfo("cert", "smartcard_root_CA_loaded", F("path", path))
 	return nil
 }
 
@@ -77,7 +77,7 @@ func (s *TssServer) generateAndBroadcastRootCertificate() {
 			SerialNumber: big.NewInt(time.Now().UnixNano()),
 			Subject: pkix.Name{
 				CommonName:         "Distributed Chord-PKI Root CA",
-				Organization:       []string{"Chord-PKI Research"},
+				Organization:       []string{"Chord-PKI"},
 				OrganizationalUnit: []string{"Distributed Root CA"},
 				Country:            []string{"DE"},
 			},
@@ -132,7 +132,7 @@ func (s *TssServer) installRootCertificate(rootDER []byte) error {
 		return err
 	}
 
-	log.Printf("[%s] Root CA installed at chord-root-ca.crt", s.nodeName)
+	s.logInfo("cert", "chord_root_CA_installed", F("path", "chord-root-ca.crt"))
 	return nil
 }
 
@@ -151,7 +151,7 @@ func (s *TssServer) ensureEnrollment() {
 func (s *TssServer) enrollLocalNode() {
 	for {
 		delay := randomizedEnrollmentDelay()
-		log.Printf("[%s] Waiting %s before requesting LDevID", s.nodeName, delay)
+		s.logDebug("cert", "ldevid_request_waiting", F("delay", delay.String()))
 		time.Sleep(delay)
 
 		privKey, csrBytes, err := s.buildLocalCSR()
@@ -167,6 +167,7 @@ func (s *TssServer) enrollLocalNode() {
 			time.Sleep(2 * time.Second)
 			continue
 		}
+		s.logInfo("cert", "ldevid_request_started", F("coordinator", coordinator))
 
 		conn, err := grpc.NewClient(coordinator+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -197,7 +198,7 @@ func (s *TssServer) enrollLocalNode() {
 			continue
 		}
 
-		log.Printf("[%s] LDevID enrollment complete", s.nodeName)
+		s.logInfo("cert", "ldevid_enrollment_completed")
 		return
 	}
 }
@@ -213,8 +214,8 @@ func (s *TssServer) buildLocalCSR() (ed25519.PrivateKey, []byte, error) {
 			CommonName:         fmt.Sprintf("%s.chord-pki.cluster", s.nodeName),
 			Country:            []string{"DE"},
 			Province:           []string{"Baden-Wuerttemberg"},
-			Locality:           []string{"University-Town"},
-			Organization:       []string{"Chord-PKI Research"},
+			Locality:           []string{"Karlsruhe"},
+			Organization:       []string{"Chord-PKI"},
 			OrganizationalUnit: []string{"Node-Identity"},
 		},
 		SignatureAlgorithm: x509.PureEd25519,
@@ -257,7 +258,10 @@ func (s *TssServer) installLeafCertificate(privKey crypto.PrivateKey, certDER []
 	s.localCertDER = append([]byte(nil), certDER...)
 	s.mu.Unlock()
 
-	log.Printf("[%s] Certificate saved to LDevID-%s.crt", s.nodeName, s.nodeName)
+	s.logInfo("cert", "ldevid_installed",
+		F("certificate_path", fmt.Sprintf("LDevID-%s.crt", s.nodeName)),
+		F("private_key_path", fmt.Sprintf("LDevID-%s.key", s.nodeName)),
+	)
 	return nil
 }
 
@@ -279,7 +283,7 @@ func (s *TssServer) markCertificateIssued(nodeName string) {
 	}
 	s.issuedMu.Unlock()
 
-	log.Printf("[%s] Issued certificate for %s", s.nodeName, nodeName)
+	s.logInfo("cert", "ldevid_issued", F("issued_for", nodeName))
 
 	s.mu.RLock()
 	locked := s.locked

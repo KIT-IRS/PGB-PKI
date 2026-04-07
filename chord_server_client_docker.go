@@ -51,7 +51,10 @@ func main() {
 		BindAddr: bindAddr,
 		AdvAddr:  advAddr,
 		OnRangeChange: func(r concord.Range) {
-			log.Printf("[%s] Range changed: %d-%d", nodeName, r.Start, r.End)
+			LogDebug(nodeName, "cluster", "range_changed",
+				F("range_start", r.Start),
+				F("range_end", r.End),
+			)
 		},
 	}
 
@@ -72,7 +75,7 @@ func main() {
 		if err := node.Create(); err != nil {
 			log.Fatalf("Error creating the cluster: %v", err)
 		}
-		log.Printf("[%s] Cluster initialized listening to %s", nodeName, bindAddr)
+		LogInfo(nodeName, "cluster", "ring_created", F("bind_addr", bindAddr))
 	} else {
 		if !useJoinCert {
 			if err := ensureOpenJoinAllowed(tssHandler, nodeName, joinAddr); err != nil {
@@ -104,7 +107,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[%s] Could not join cluster: %v", nodeName, err)
 		}
-		log.Printf("[%s] Successfully joined cluster at %s", nodeName, joinAddr)
+		LogInfo(nodeName, "cluster", "join_succeeded", F("join_addr", joinAddr))
 	}
 
 	time.Sleep(2 * time.Second)
@@ -123,16 +126,16 @@ func main() {
 	for sig := range sigChan {
 		switch sig {
 		case syscall.SIGUSR1:
-			log.Printf("[%s] Received SIGUSR1, triggering start keygen", nodeName)
+			LogDebug(nodeName, "cluster", "signal_received", F("signal", "SIGUSR1"))
 			tssHandler.TriggerKeygenBroadcast("signal")
 		case syscall.SIGUSR2:
-			log.Printf("[%s] Received SIGUSR2, triggering epoch lock broadcast", nodeName)
+			LogDebug(nodeName, "cluster", "signal_received", F("signal", "SIGUSR2"))
 			tssHandler.TriggerLockBroadcast("signal")
 		case syscall.SIGHUP:
-			log.Printf("[%s] Received SIGHUP, triggering resharing discovery", nodeName)
+			LogDebug(nodeName, "cluster", "signal_received", F("signal", "SIGHUP"))
 			tssHandler.TriggerReshareBroadcast("signal")
 		case syscall.SIGQUIT:
-			log.Printf("[%s] Received SIGQUIT, triggering resharing activation", nodeName)
+			LogDebug(nodeName, "cluster", "signal_received", F("signal", "SIGQUIT"))
 			tssHandler.TriggerReshareActivation("signal")
 		default:
 			log.Printf("[%s] Killing Node...", nodeName)
@@ -257,7 +260,10 @@ func attemptAdmissionJoin(tssHandler *TssServer, nodeName string, entryAddr stri
 		return fmt.Errorf("installing admission LDevID failed: %w", err)
 	}
 
-	log.Printf("[%s] Post-lock admission approved by %s, LDevID installed for admission id %s", nodeName, entryAddr, admissionID)
+	LogInfo(nodeName, "admission", "approved",
+		F("admission_id", admissionID),
+		F("entry_addr", entryAddr),
+	)
 	return nil
 }
 

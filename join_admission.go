@@ -293,7 +293,12 @@ func (s *TssServer) handleAdmissionOpen(ctrl controlMessage) {
 		return
 	}
 
-	log.Printf("[%s] Opened post-lock LDevID admission %s for applicant %s", s.nodeName, admissionID, ctrl.NodeName)
+	s.logInfo("admission", "opened",
+		F("admission_id", admissionID),
+		F("candidate", ctrl.NodeName),
+		F("identity", ctrl.Identity),
+		F("token_id", ctrl.TokenID),
+	)
 }
 
 func (s *TssServer) handleAdmissionChallenge(ctrl controlMessage) {
@@ -329,10 +334,19 @@ func (s *TssServer) handleAdmissionComplete(ctrl controlMessage) {
 	}
 
 	if _, err := s.completeAdmissionProof(ctrl.AdmissionID, ctrl.ChallengeSignature); err != nil {
-		log.Printf("[%s] Admission proof verification failed for %s: %v", s.nodeName, ctrl.AdmissionID, err)
+		s.logWarn("admission", "proof_rejected",
+			F("admission_id", ctrl.AdmissionID),
+			F("certificate_valid", false),
+			F("reason", err.Error()),
+		)
 		s.sendAdmissionResult(ctrl.AdmissionID, false, err.Error(), nil, nil)
 		return
 	}
+
+	s.logInfo("admission", "proof_verified",
+		F("admission_id", ctrl.AdmissionID),
+		F("certificate_valid", true),
+	)
 
 	if err := s.startAdmissionReviewFor(ctrl.AdmissionID); err != nil {
 		log.Printf("[%s] Authorized LDevID pre-issuance review failed for %s: %v", s.nodeName, ctrl.AdmissionID, err)
@@ -377,6 +391,13 @@ func (s *TssServer) startAdmissionReviewFor(admissionID string) error {
 	}
 
 	approved, reason := s.evaluateAdmissionReview(ctrl)
+	s.logDebug("admission", "certificate_evaluated",
+		F("admission_id", admissionID),
+		F("candidate", pending.ApplicantNode),
+		F("reviewer", s.nodeName),
+		F("certificate_valid", approved),
+		F("reason", reason),
+	)
 	if !approved {
 		return fmt.Errorf("local admission review failed: %s", reason)
 	}
@@ -418,6 +439,13 @@ func (s *TssServer) evaluateAdmissionReview(ctrl controlMessage) (bool, string) 
 
 func (s *TssServer) handleAdmissionReview(ctrl controlMessage) {
 	approved, reason := s.evaluateAdmissionReview(ctrl)
+	s.logDebug("admission", "certificate_evaluated",
+		F("admission_id", ctrl.AdmissionID),
+		F("candidate", ctrl.NodeName),
+		F("reviewer", s.nodeName),
+		F("certificate_valid", approved),
+		F("reason", reason),
+	)
 	vote := controlMessage{
 		AdmissionID: ctrl.AdmissionID,
 		NodeName:    s.nodeName,
@@ -515,7 +543,34 @@ func (s *TssServer) recordAdmissionVote(admissionID string, reviewer string, app
 	if approvedCount >= required {
 		s.admissionTokens[pending.TokenID] = true
 	}
-	log.Printf("[%s] Admission %s pre-issuance review from %s recorded (approved=%t, approvals=%d, rejections=%d, required=%d)", s.nodeName, admissionID, reviewer, approved, approvedCount, rejectedCount, required)
+	s.logDebug("admission", "review_recorded",
+		F("admission_id", admissionID),
+		F("candidate", pending.ApplicantNode),
+		F("reviewer", reviewer),
+		F("approved", approved),
+		F("certificate_valid", approved),
+		F("approvals", approvedCount),
+		F("rejections", rejectedCount),
+		F("required", required),
+		F("reason", reason),
+	)
+	if approvedCount == required {
+		s.logInfo("admission", "threshold_reached",
+			F("admission_id", admissionID),
+			F("candidate", pending.ApplicantNode),
+			F("approvals", approvedCount),
+			F("required", required),
+		)
+	}
+	if rejectedCount == len(s.getParticipants())-required+1 {
+		s.logInfo("admission", "quorum_rejected",
+			F("admission_id", admissionID),
+			F("candidate", pending.ApplicantNode),
+			F("rejections", rejectedCount),
+			F("required", required),
+			F("reason", reason),
+		)
+	}
 }
 
 func countAdmissionVotes(votes map[string]bool) (approved int, rejected int) {

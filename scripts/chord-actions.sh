@@ -1,9 +1,13 @@
-#!/bin/zsh
+#!/usr/bin/env sh
 
 set -u
 
-SCRIPT_DIR="${0:A:h}"
-REPO_ROOT="${SCRIPT_DIR:h}"
+SCRIPT_DIR=$(
+  CDPATH= cd -- "$(dirname -- "$0")" && pwd
+) || exit 1
+REPO_ROOT=$(
+  CDPATH= cd -- "$SCRIPT_DIR/.." && pwd
+) || exit 1
 
 run_join_node7_without_cert() {
   docker run -d \
@@ -57,8 +61,8 @@ run_activate_reshare() {
 print_menu() {
   echo "Bitte waehle eine Aktion:"
   echo "1) join node 7 without cert"
-  echo "2) join node 6 with cert"
-  echo "3) start keygen"
+  echo "2) start keygen"
+  echo "3) join node 6 with cert"
   echo "4) start reshare"
   echo "5) activate staged reshare"
 }
@@ -73,10 +77,10 @@ main() {
       run_join_node7_without_cert
       ;;
     2)
-      run_join_node6_with_cert
+      run_start_keygen
       ;;
     3)
-      run_start_keygen
+      run_join_node6_with_cert
       ;;
     4)
       run_start_reshare
