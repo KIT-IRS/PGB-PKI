@@ -12,9 +12,9 @@ import (
 )
 
 // TriggerReshareBroadcast starts a clockwise ring-walk that collects nodes
-// with a locally valid LDevID. This currently performs discovery, candidate
-// proof verification and old-committee voting. A real tss-lib resharing party
-// is not started yet.
+// with a locally valid LDevID. The resulting control-plane flow performs
+// candidate discovery, proof verification, old-committee voting and, after
+// approval, starts the role-aware tss-lib resharing runtime.
 func (s *TssServer) TriggerReshareBroadcast(reason string) {
 	s.mu.RLock()
 	if !s.locked {

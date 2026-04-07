@@ -11,8 +11,8 @@ participant "Eligibility Review" as Review
 participant "Approved New Epoch" as NewEpoch
 
 == 1. Manual Trigger ==
-Operator -> Starter : docker kill -s SIGUSR3 <container>
-Starter -> Starter : Trigger reshare workflow
+Operator -> Starter : docker kill -s HUP <container>
+Starter -> Starter : Trigger resharing discovery
 
 == 2. Ringwalk Discovery ==
 Starter -> Ring : Start reshare ringwalk
@@ -58,12 +58,14 @@ alt Enough old shareholders approve
   Starter -> NewCommittee : Start key resharing\ninto approved new set
   OldCommittee -> NewEpoch : Execute resharing as current\nauthorized share holders
   NewCommittee -> NewEpoch : Participate as members of the\nnew target set and receive new shares
-  NewEpoch -> NewEpoch : Recompute share distribution\nfor the final participant set
+  NewEpoch -> NewEpoch : Stage reshared outputs\nfor the approved participant set
 
   == 7. Activation ==
-  NewEpoch --> NewCommittee : Nodes in approved set store new key share
-  NewEpoch --> OldCommittee : Old-only nodes retire old local share state
-  Starter -> NewEpoch : Mark new epoch active
+  Operator -> Starter : docker kill -s QUIT <container>
+  Starter -> NewEpoch : Trigger activation of newest staged session
+  NewEpoch --> NewCommittee : Nodes in approved set promote staged share\ninto active signing state
+  NewEpoch --> OldCommittee : Old-only nodes retire local active share
+  Starter -> NewEpoch : Mark approved committee active
 else Review rejected or quorum not reached
   Starter -> Starter : Abort resharing
 end

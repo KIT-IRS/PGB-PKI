@@ -64,6 +64,7 @@ Important:
 - `NODE_NAME`, `--network-alias` and `ADV_ADDR` must describe the same node.
 - `ADV_ADDR` must be reachable by the other containers in the `chord-pki_default` network.
 - Do not reuse another node's `ADV_ADDR`. For example, `node7` must not advertise `node6:7946`.
+- The `node6` and `node7` examples in this section are join examples, not negative tests for the post-lock admission policy.
 - Wait until the ring has stabilized before triggering `SIGUSR1`, otherwise the membership walk may start from an incomplete view.
 - Before the cluster is `locked`, `SIGUSR1` starts a new epoch/keygen round from the current membership snapshot.
 - `SIGUSR2` does not start keygen; it sends a manual lock broadcast.
@@ -118,6 +119,7 @@ Behavior of this mode:
 - only after successful internal certificate installation does the normal `JOIN_ADDR` ring join continue
 
 If a node is started after `locked` without `USE_JOIN_CERT=true`, the cluster rejects the join before Chord membership is established.
+That should be tested as a separate negative case after the lock has already been reached.
 
 See also:
 
@@ -289,4 +291,3 @@ See also:
 
 - Certificates and private keys are written into the container filesystem under `/root` and are lost when containers are recreated unless explicit volumes are added.
 - The main supported runtime path is the Go Docker flow from this README.
-

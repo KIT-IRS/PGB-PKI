@@ -68,7 +68,8 @@ The manual signal exists only as an explicit override.
 - The issued internal leaf certificate is derived from the externally verified enrollment identity.
 - The threshold reviewers do not merely "vote on admission"; they authorize whether internal certificate issuance may proceed.
 - The new node is still not a CA shareholder.
-- No resharing or root-key reconfiguration happens here.
+- This admission flow does not itself perform resharing or root-key reconfiguration.
+- Committee reconfiguration remains a separate post-admission step.
 
 ## Free Join Policy
 
@@ -85,13 +86,16 @@ The currently verified behavior is:
   - receives `chord-root-ca.crt`
   - receives `LDevID-node6.crt`
   - joins the Chord ring only afterwards
-- `node7` without enrollment materials after `locked`:
-  - is rejected by cluster policy
-  - does not join the ring
+
+A separate negative test should still explicitly verify the post-lock rejection path for:
+
+- a node started after `locked` without enrollment materials:
+  - should be rejected by cluster policy
+  - should not join the ring
 
 ## What This Flow Does Not Yet Do
 
 - It does not make the new node a threshold key holder.
-- It does not implement resharing or reconfiguration.
+- It does not by itself add the new node to the active threshold committee.
 - It does not persist consumed `token_id` values across a full restart.
 - It does not yet use per-reviewer fresh challenges.

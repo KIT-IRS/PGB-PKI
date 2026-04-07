@@ -20,6 +20,7 @@ Office -> Device : Provision private key + enrollment certificate
 note over Entry,Signers
 The cluster is already locked.
 Free join is no longer allowed.
+Admission is a separate step from later resharing.
 end note
 
 == 3. Initial Post-Lock Contact ==
