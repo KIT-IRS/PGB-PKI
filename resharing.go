@@ -4,11 +4,12 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
 	pb "chord-pki/mpc"
-	"github.com/bnb-chain/tss-lib/v2/tss"
+	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
 )
 
 // TriggerReshareBroadcast starts a clockwise ring-walk that collects nodes
@@ -24,13 +25,132 @@ func (s *TssServer) TriggerReshareBroadcast(reason string) {
 	}
 	s.mu.RUnlock()
 
-	walkID := fmt.Sprintf("reshare-walk-%s-%d", s.nodeName, time.Now().UnixNano())
+	activeCommittee := s.activeCommitteeSnapshot()
+	if activeCommittee == nil || activeCommittee.SaveData == nil || activeCommittee.SaveData.Xi == nil {
+		log.Printf("[%s] Ignoring resharing trigger because no local active committee share is available", s.nodeName)
+		return
+	}
+
+	walkID := fmt.Sprintf("old-shareholder-walk-%s-%d", s.nodeName, time.Now().UnixNano())
 	s.markWalkSeen(walkID)
 
 	ctrl := controlMessage{
-		WalkID:    walkID,
-		Initiator: s.nodeName,
-		Reason:    reason,
+		WalkID:           walkID,
+		Initiator:        s.nodeName,
+		Reason:           reason,
+		CommitteeReports: []committeeReport{s.localCommitteeReport(activeCommittee)},
+	}
+
+	nextHop, err := s.currentSuccessorTarget()
+	if err != nil {
+		log.Printf("[%s] Could not determine successor for old-shareholder walk: %v", s.nodeName, err)
+		return
+	}
+	if nextHop == "" || nextHop == s.selfParticipant().Address {
+		s.finalizeOldShareholderWalk(ctrl)
+		return
+	}
+
+	log.Printf("[%s] Starting old-shareholder walk %s via successor %s", s.nodeName, walkID, nextHop)
+	if err := s.sendControl(nextHop, controlSessionOldShareholderWalk, ctrl); err != nil {
+		log.Printf("[%s] Failed to forward old-shareholder walk: %v", s.nodeName, err)
+	}
+}
+
+func (s *TssServer) handleOldShareholderWalk(msg *pb.WireMessage, ctrl controlMessage) {
+	if ctrl.WalkID == "" || ctrl.Initiator == "" {
+		return
+	}
+
+	if s.nodeName == ctrl.Initiator && msg.FromNode != "" {
+		s.finalizeOldShareholderWalk(ctrl)
+		return
+	}
+
+	if s.markWalkSeen(ctrl.WalkID) {
+		return
+	}
+
+	if activeCommittee := s.activeCommitteeSnapshot(); activeCommittee != nil && activeCommittee.SaveData != nil && activeCommittee.SaveData.Xi != nil {
+		ctrl.CommitteeReports = upsertCommitteeReport(ctrl.CommitteeReports, s.localCommitteeReport(activeCommittee))
+	}
+
+	nextHop, err := s.currentSuccessorTarget()
+	if err != nil {
+		log.Printf("[%s] Old-shareholder walk %s stalled: %v", s.nodeName, ctrl.WalkID, err)
+		return
+	}
+	if nextHop == "" {
+		log.Printf("[%s] Old-shareholder walk %s has no successor to forward to", s.nodeName, ctrl.WalkID)
+		return
+	}
+	if err := s.sendControl(nextHop, controlSessionOldShareholderWalk, ctrl); err != nil {
+		log.Printf("[%s] Failed forwarding old-shareholder walk %s to %s: %v", s.nodeName, ctrl.WalkID, nextHop, err)
+	}
+}
+
+func (s *TssServer) finalizeOldShareholderWalk(ctrl controlMessage) {
+	reports := normalizeCommitteeReports(ctrl.CommitteeReports)
+	if len(reports) == 0 {
+		log.Printf("[%s] No old shareholders with an active share responded during old-shareholder walk %s", s.nodeName, ctrl.WalkID)
+		return
+	}
+
+	localCommittee := s.activeCommitteeSnapshot()
+	if localCommittee == nil || localCommittee.SaveData == nil || localCommittee.SaveData.Xi == nil {
+		log.Printf("[%s] Cannot continue resharing after old-shareholder walk %s because no local active share is available", s.nodeName, ctrl.WalkID)
+		return
+	}
+
+	confirmed, deviating, err := confirmOldCommitteeFromReports(reports)
+	for _, report := range deviating {
+		s.logWarn("reshare", "old_shareholder_report_mismatch",
+			F("walk_id", ctrl.WalkID),
+			F("reported_by", report.NodeName),
+			F("reported_epoch", report.EpochID),
+			F("reported_committee_hash", report.CommitteeHash),
+			F("local_epoch", confirmed.EpochID),
+			F("local_committee_hash", confirmed.CommitteeHash),
+		)
+	}
+	if err != nil {
+		log.Printf("[%s] Cannot continue resharing after old-shareholder walk %s: %v", s.nodeName, ctrl.WalkID, err)
+		return
+	}
+	if localCommittee.EpochID != confirmed.EpochID || localCommittee.CommitteeHash != confirmed.CommitteeHash {
+		log.Printf("[%s] Cannot continue resharing after old-shareholder walk %s because local active committee (%s/%s) does not match confirmed generation (%s/%s)", s.nodeName, ctrl.WalkID, localCommittee.EpochID, localCommittee.CommitteeHash, confirmed.EpochID, confirmed.CommitteeHash)
+		return
+	}
+	required := confirmed.Threshold + 1
+	if len(reports) > required {
+		s.logInfo("reshare", "old_shareholder_generation_confirmed",
+			F("walk_id", ctrl.WalkID),
+			F("epoch_id", confirmed.EpochID),
+			F("committee_hash", confirmed.CommitteeHash),
+			F("confirmations", len(reports)-len(deviating)),
+			F("required", required),
+			F("deviations", len(deviating)),
+		)
+	}
+
+	s.startCandidateReshareWalk(ctrl.Reason, confirmed)
+}
+
+func (s *TssServer) startCandidateReshareWalk(reason string, confirmedOld *committeeState) {
+	if confirmedOld == nil {
+		return
+	}
+
+	walkID := fmt.Sprintf("reshare-walk-%s-%d", s.nodeName, time.Now().UnixNano())
+	s.markWalkSeen(walkID)
+	s.storeResharePreflight(walkID, confirmedOld)
+
+	ctrl := controlMessage{
+		WalkID:        walkID,
+		Initiator:     s.nodeName,
+		Reason:        reason,
+		OldEpochID:    confirmedOld.EpochID,
+		CommitteeHash: confirmedOld.CommitteeHash,
 	}
 	if s.hasLocallyValidLDevID() {
 		ctrl.Membership = []participantInfo{s.selfParticipant()}
@@ -39,6 +159,7 @@ func (s *TssServer) TriggerReshareBroadcast(reason string) {
 	nextHop, err := s.currentSuccessorTarget()
 	if err != nil {
 		log.Printf("[%s] Could not determine successor for resharing walk: %v", s.nodeName, err)
+		s.clearResharePreflight(walkID)
 		return
 	}
 	if nextHop == "" || nextHop == s.selfParticipant().Address {
@@ -46,9 +167,10 @@ func (s *TssServer) TriggerReshareBroadcast(reason string) {
 		return
 	}
 
-	log.Printf("[%s] Starting resharing walk %s via successor %s", s.nodeName, walkID, nextHop)
+	log.Printf("[%s] Starting resharing walk %s via successor %s for confirmed old epoch %s", s.nodeName, walkID, nextHop, confirmedOld.EpochID)
 	if err := s.sendControl(nextHop, controlSessionReshareWalk, ctrl); err != nil {
 		log.Printf("[%s] Failed to forward resharing walk: %v", s.nodeName, err)
+		s.clearResharePreflight(walkID)
 	}
 }
 
@@ -93,14 +215,14 @@ func (s *TssServer) finalizeReshareWalk(ctrl controlMessage) {
 		return
 	}
 
-	oldParticipants := s.getParticipants()
-	s.mu.RLock()
-	oldThreshold := s.threshold
-	s.mu.RUnlock()
-	if len(oldParticipants) == 0 {
-		log.Printf("[%s] Cannot prepare resharing walk %s because no current shareholder set is known", s.nodeName, ctrl.WalkID)
+	activeCommittee, ok := s.loadResharePreflight(ctrl.WalkID)
+	if !ok || activeCommittee == nil || len(activeCommittee.Participants) == 0 {
+		log.Printf("[%s] Cannot prepare resharing walk %s because no confirmed old committee is known", s.nodeName, ctrl.WalkID)
 		return
 	}
+	defer s.clearResharePreflight(ctrl.WalkID)
+	oldParticipants := append([]string(nil), activeCommittee.Participants...)
+	oldThreshold := activeCommittee.Threshold
 
 	candidateNames := participantNamesFromMembership(candidates)
 	required := requiredSigners(len(candidateNames))
@@ -108,18 +230,20 @@ func (s *TssServer) finalizeReshareWalk(ctrl controlMessage) {
 	reshareID := fmt.Sprintf("reshare-%d", time.Now().UnixNano())
 	hash := membershipHash(candidates)
 
-	s.beginReshare(reshareID, hash, ctrl.Initiator, candidates, oldParticipants, oldThreshold, threshold)
+	s.beginReshare(reshareID, hash, ctrl.Initiator, candidates, activeCommittee.EpochID, oldParticipants, oldThreshold, threshold)
 	s.recordReshareAck(reshareID, hash, s.nodeName)
 
 	snapshot := controlMessage{
 		Initiator:       ctrl.Initiator,
 		Coordinator:     s.nodeName,
 		EpochID:         reshareID,
+		OldEpochID:      activeCommittee.EpochID,
+		CommitteeHash:   activeCommittee.CommitteeHash,
 		SnapshotHash:    hash,
 		Membership:      candidates,
 		OldParticipants: append([]string(nil), oldParticipants...),
-		OldCommittee:    s.currentOldCommitteeDescriptors(oldParticipants),
-		NewCommittee:    newCommitteeDescriptors(candidateNames),
+		OldCommittee:    descriptorsForPartyIDs(activeCommittee.PartyIDs),
+		NewCommittee:    newCommitteeDescriptors(reshareID, candidateNames),
 		OldThreshold:    oldThreshold,
 		Participants:    candidateNames,
 		Threshold:       threshold,
@@ -129,6 +253,137 @@ func (s *TssServer) finalizeReshareWalk(ctrl controlMessage) {
 	log.Printf("[%s] Resharing walk %s completed with candidates %v (old shareholders: %v, proposed required signers: %d)", s.nodeName, ctrl.WalkID, candidateNames, oldParticipants, required)
 	s.broadcastControlToNodes(uniqueSortedStrings(append(candidateNames, oldParticipants...)), controlSessionPrepareReshare, snapshot)
 	s.maybeStartPreparedReshare(reshareID)
+}
+
+func (s *TssServer) localCommitteeReport(activeCommittee *committeeState) committeeReport {
+	if activeCommittee == nil {
+		return committeeReport{}
+	}
+	self := s.selfParticipant()
+	return committeeReport{
+		NodeName:        s.nodeName,
+		Address:         self.Address,
+		EpochID:         activeCommittee.EpochID,
+		PreviousEpochID: activeCommittee.PreviousEpochID,
+		CommitteeHash:   activeCommittee.CommitteeHash,
+		Participants:    append([]string(nil), activeCommittee.Participants...),
+		Threshold:       activeCommittee.Threshold,
+		HoldsShare:      activeCommittee.SaveData != nil && activeCommittee.SaveData.Xi != nil,
+	}
+}
+
+func normalizeCommitteeReports(reports []committeeReport) []committeeReport {
+	byNode := make(map[string]committeeReport, len(reports))
+	for _, report := range reports {
+		if report.NodeName == "" || !report.HoldsShare {
+			continue
+		}
+		existing, ok := byNode[report.NodeName]
+		if !ok || existing.Address == "" {
+			if report.Address == "" {
+				report.Address = report.NodeName
+			}
+			report.Participants = uniqueSortedStrings(report.Participants)
+			byNode[report.NodeName] = report
+		}
+	}
+	normalized := make([]committeeReport, 0, len(byNode))
+	for _, report := range byNode {
+		normalized = append(normalized, report)
+	}
+	sort.Slice(normalized, func(i, j int) bool {
+		return normalized[i].NodeName < normalized[j].NodeName
+	})
+	return normalized
+}
+
+func upsertCommitteeReport(reports []committeeReport, report committeeReport) []committeeReport {
+	for i := range reports {
+		if reports[i].NodeName == report.NodeName {
+			if reports[i].Address == "" {
+				reports[i].Address = report.Address
+			}
+			reports[i].EpochID = report.EpochID
+			reports[i].PreviousEpochID = report.PreviousEpochID
+			reports[i].CommitteeHash = report.CommitteeHash
+			reports[i].Participants = append([]string(nil), report.Participants...)
+			reports[i].Threshold = report.Threshold
+			reports[i].HoldsShare = report.HoldsShare
+			return reports
+		}
+	}
+	return append(reports, report)
+}
+
+func confirmOldCommitteeFromReports(reports []committeeReport) (*committeeState, []committeeReport, error) {
+	if len(reports) == 0 {
+		return nil, nil, fmt.Errorf("no shareholder reports collected")
+	}
+	type groupedReports struct {
+		reports []committeeReport
+	}
+	groups := map[string]groupedReports{}
+	for _, report := range reports {
+		key := report.EpochID + "|" + report.CommitteeHash
+		group := groups[key]
+		group.reports = append(group.reports, report)
+		groups[key] = group
+	}
+
+	var winner []committeeReport
+	for _, group := range groups {
+		if len(group.reports) > len(winner) {
+			winner = group.reports
+		}
+	}
+	if len(winner) == 0 {
+		return nil, nil, fmt.Errorf("no consistent shareholder generation found")
+	}
+
+	confirmed := winner[0]
+	required := confirmed.Threshold + 1
+	if len(winner) < required {
+		return nil, reports, fmt.Errorf("only %d old shareholders confirmed epoch %s but %d are required", len(winner), confirmed.EpochID, required)
+	}
+
+	deviating := make([]committeeReport, 0, len(reports)-len(winner))
+	winnerNodes := map[string]bool{}
+	for _, report := range winner {
+		winnerNodes[report.NodeName] = true
+	}
+	for _, report := range reports {
+		if !winnerNodes[report.NodeName] {
+			deviating = append(deviating, report)
+		}
+	}
+
+	partyIDs, _ := buildCommitteePartySet(confirmed.EpochID, confirmed.Participants)
+	return newCommitteeState(confirmed.EpochID, confirmed.PreviousEpochID, confirmed.Participants, confirmed.Threshold, partyIDs, nil), deviating, nil
+}
+
+func (s *TssServer) storeResharePreflight(walkID string, committee *committeeState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resharePreflight == nil {
+		s.resharePreflight = map[string]*committeeState{}
+	}
+	s.resharePreflight[walkID] = newCommitteeState(committee.EpochID, committee.PreviousEpochID, committee.Participants, committee.Threshold, committee.PartyIDs, committee.SaveData)
+}
+
+func (s *TssServer) loadResharePreflight(walkID string) (*committeeState, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	committee := s.resharePreflight[walkID]
+	if committee == nil {
+		return nil, false
+	}
+	return newCommitteeState(committee.EpochID, committee.PreviousEpochID, committee.Participants, committee.Threshold, committee.PartyIDs, committee.SaveData), true
+}
+
+func (s *TssServer) clearResharePreflight(walkID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.resharePreflight, walkID)
 }
 
 func (s *TssServer) handleResharePreparation(ctrl controlMessage) {
@@ -190,7 +445,11 @@ func (s *TssServer) applyStartReshare(ctrl controlMessage) {
 			F("role", "new_only"),
 		)
 	}
-	go s.startResharingParty(ctrl.EpochID, ctrl.OldCommittee, oldParticipants, ctrl.OldThreshold, ctrl.NewCommittee, newParticipants, ctrl.Threshold)
+	previousEpochID := ctrl.OldEpochID
+	if previousEpochID == "" {
+		previousEpochID = s.oldEpochIDForReshare(ctrl.EpochID)
+	}
+	go s.startResharingParty(ctrl.EpochID, ctrl.EpochID, previousEpochID, ctrl.OldCommittee, oldParticipants, ctrl.OldThreshold, ctrl.NewCommittee, newParticipants, ctrl.Threshold)
 }
 
 func (s *TssServer) TriggerReshareActivation(reason string) {
@@ -252,7 +511,7 @@ func (s *TssServer) latestActivatableReshare() (string, []string, error) {
 	defer s.mu.RUnlock()
 
 	var latest *stagedReshareState
-	for _, state := range s.stagedReshares {
+	for _, state := range s.stagedCommittees {
 		if state == nil || state.Activated {
 			continue
 		}
@@ -271,7 +530,7 @@ func (s *TssServer) activateStagedReshare(sessionID string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	state := s.stagedReshares[sessionID]
+	state := s.stagedCommittees[sessionID]
 	if state == nil {
 		return nil, fmt.Errorf("no staged resharing state found")
 	}
@@ -290,22 +549,23 @@ func (s *TssServer) activateStagedReshare(sessionID string) ([]string, error) {
 	newParticipants := append([]string(nil), state.Participants...)
 	targets := uniqueSortedStrings(append(append([]string(nil), state.OldParticipants...), newParticipants...))
 	selfInNewCommittee := containsString(newParticipants, s.nodeName)
+	newRoleState := state.ApprovedRoles[resharingRoleNew]
 
 	if selfInNewCommittee {
-		newRoleState := state.ApprovedRoles[resharingRoleNew]
 		if newRoleState == nil || newRoleState.SaveData == nil || newRoleState.SaveData.Xi == nil {
 			return nil, fmt.Errorf("local node is part of the new committee but has no staged share")
 		}
-		saveCopy := *newRoleState.SaveData
-		s.saveData = &saveCopy
-	} else {
-		s.saveData = nil
+	}
+	if current := s.activeCommittee; current != nil && state.PreviousEpochID != "" && current.EpochID != state.PreviousEpochID {
+		return nil, fmt.Errorf("staged resharing session expects previous epoch %s but local active epoch is %s", state.PreviousEpochID, current.EpochID)
 	}
 
-	s.sortedParties = append([]*tss.PartyID(nil), roleState.PartyIDs...)
-	s.participants = newParticipants
-	s.threshold = state.Threshold
-	s.currentEpochID = sessionID
+	var promotedSave *eddsakeygen.LocalPartySaveData
+	if selfInNewCommittee {
+		promotedSave = newRoleState.SaveData
+	}
+	s.activeCommittee = newCommitteeState(state.EpochID, state.PreviousEpochID, newParticipants, state.Threshold, roleState.PartyIDs, promotedSave)
+	s.syncLegacyCommitteeFieldsLocked()
 	if s.currentCoordinator == "" || !containsString(newParticipants, s.currentCoordinator) {
 		if len(newParticipants) > 0 {
 			s.currentCoordinator = newParticipants[0]
@@ -467,7 +727,7 @@ func (s *TssServer) handleReshareVote(ctrl controlMessage) {
 	s.maybeFinalizeReshareVotes(ctrl.EpochID)
 }
 
-func (s *TssServer) beginReshare(reshareID string, hash string, coordinator string, candidates []participantInfo, oldParticipants []string, oldThreshold int, threshold int) {
+func (s *TssServer) beginReshare(reshareID string, hash string, coordinator string, candidates []participantInfo, oldEpochID string, oldParticipants []string, oldThreshold int, threshold int) {
 	s.reshareMu.Lock()
 	defer s.reshareMu.Unlock()
 	s.pendingReshare = &reshareState{
@@ -475,6 +735,7 @@ func (s *TssServer) beginReshare(reshareID string, hash string, coordinator stri
 		Hash:            hash,
 		Coordinator:     coordinator,
 		Candidates:      append([]participantInfo(nil), candidates...),
+		OldEpochID:      oldEpochID,
 		OldParticipants: append([]string(nil), oldParticipants...),
 		OldThreshold:    oldThreshold,
 		Threshold:       threshold,
@@ -615,6 +876,7 @@ func (s *TssServer) maybeFinalizeReshareVotes(reshareID string) {
 
 	required := requiredSigners(len(s.pendingReshare.OldParticipants))
 	candidates := append([]participantInfo(nil), s.pendingReshare.Candidates...)
+	oldEpochID := s.pendingReshare.OldEpochID
 	oldParticipants := append([]string(nil), s.pendingReshare.OldParticipants...)
 	oldThreshold := s.pendingReshare.OldThreshold
 	threshold := s.pendingReshare.Threshold
@@ -648,9 +910,11 @@ func (s *TssServer) maybeFinalizeReshareVotes(reshareID string) {
 		Initiator:       coordinator,
 		Coordinator:     s.nodeName,
 		EpochID:         reshareID,
+		OldEpochID:      oldEpochID,
+		CommitteeHash:   committeeHash(oldEpochID, "", oldParticipants, oldThreshold, partyIDsFromDescriptors(s.currentOldCommitteeDescriptors(oldParticipants))),
 		OldParticipants: oldParticipants,
 		OldCommittee:    s.currentOldCommitteeDescriptors(oldParticipants),
-		NewCommittee:    newCommitteeDescriptors(approvedNames),
+		NewCommittee:    newCommitteeDescriptors(reshareID, approvedNames),
 		OldThreshold:    oldThreshold,
 		Participants:    approvedNames,
 		Threshold:       threshold,
@@ -667,10 +931,11 @@ func (s *TssServer) maybeFinalizeReshareVotes(reshareID string) {
 }
 
 func (s *TssServer) currentOldCommitteeDescriptors(oldParticipants []string) []partyDescriptor {
-	s.mu.RLock()
-	parties := append([]*tss.PartyID(nil), s.sortedParties...)
-	s.mu.RUnlock()
-	return descriptorsForPartyIDs(partiesForParticipants(parties, oldParticipants))
+	activeCommittee := s.activeCommitteeSnapshot()
+	if activeCommittee == nil {
+		return nil
+	}
+	return descriptorsForPartyIDs(partiesForParticipants(activeCommittee.PartyIDs, oldParticipants))
 }
 
 func (s *TssServer) storeReshareChallenge(reshareID string, candidate string, challenge []byte) {
@@ -689,6 +954,15 @@ func (s *TssServer) oldParticipantsForReshare(reshareID string) []string {
 		return nil
 	}
 	return append([]string(nil), s.pendingReshare.OldParticipants...)
+}
+
+func (s *TssServer) oldEpochIDForReshare(reshareID string) string {
+	s.reshareMu.Lock()
+	defer s.reshareMu.Unlock()
+	if s.pendingReshare == nil || s.pendingReshare.ID != reshareID {
+		return ""
+	}
+	return s.pendingReshare.OldEpochID
 }
 
 func (s *TssServer) evaluateReshareCandidateProof(candidateNode string, certDER []byte, challenge []byte, signature []byte) (bool, string) {

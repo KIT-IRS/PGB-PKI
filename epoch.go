@@ -13,6 +13,7 @@ import (
 	pb "chord-pki/mpc"
 
 	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
+	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
 // TriggerKeygenBroadcast starts a clockwise ring-walk that collects a stable participant snapshot.
@@ -197,6 +198,12 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	onDkgFinished := func(data *eddsakeygen.LocalPartySaveData) {
 		s.mu.Lock()
 		s.saveData = data
+		epochID := s.currentEpochID
+		participantsCopy := append([]string(nil), s.participants...)
+		thresholdCopy := s.threshold
+		partiesCopy := append([]*tss.PartyID(nil), s.sortedParties...)
+		committee := newCommitteeState(epochID, "", participantsCopy, thresholdCopy, partiesCopy, data)
+		s.activeCommittee = committee
 		s.mu.Unlock()
 		s.logInfo("dkg", "keyshare_stored")
 
@@ -212,7 +219,7 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 		F("participants", participants),
 		F("threshold", threshold),
 	)
-	party, sortedParties := InitializeDKG(s.nodeName, participants, threshold, sendMsg, onDkgFinished)
+	party, sortedParties := InitializeDKG(s.nodeName, s.currentEpochID, participants, threshold, sendMsg, onDkgFinished)
 
 	s.mu.Lock()
 	s.party = party

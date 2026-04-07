@@ -3,28 +3,15 @@ package main
 import (
 	"fmt"
 	"log"
-	"math/big"
 
 	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
 	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
 // InitializeDKG creates one distributed Ed25519 key-generation party for the local node.
-func InitializeDKG(localNodeID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
-	var unSortedParties tss.UnSortedPartyIDs
-	var localParty *tss.PartyID
-
-	for _, id := range allNodeIDs {
-		key := new(big.Int).SetBytes([]byte(id))
-		party := tss.NewPartyID(id, id, key)
-		unSortedParties = append(unSortedParties, party)
-
-		if id == localNodeID {
-			localParty = party
-		}
-	}
-
-	sortedParties := tss.SortPartyIDs(unSortedParties)
+func InitializeDKG(localNodeID string, epochID string, allNodeIDs []string, threshold int, sendMsg func(dest string, wireBytes []byte, isBroadcast bool), onFinished func(data *eddsakeygen.LocalPartySaveData)) (tss.Party, []*tss.PartyID) {
+	sortedParties, byNode := buildCommitteePartySet(epochID, allNodeIDs)
+	localParty := byNode[localNodeID]
 	peerCtx := tss.NewPeerContext(sortedParties)
 
 	params := tss.NewParameters(tss.Edwards(), peerCtx, localParty, len(sortedParties), threshold)

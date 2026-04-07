@@ -43,6 +43,28 @@ run_join_node6_with_cert() {
   )
 }
 
+run_join_node8_with_cert() {
+  (
+    cd "$REPO_ROOT" || exit 1
+    docker run -d \
+      --name chord-pki-node8-1 \
+      --network chord-pki_default \
+      --network-alias node8 \
+      -e NODE_NAME=node8 \
+      -e BIND_ADDR=0.0.0.0:7946 \
+      -e ADV_ADDR=node8:7946 \
+      -e JOIN_ADDR=node1:7946 \
+      -e USE_JOIN_CERT=true \
+      -e JOIN_CERT_PATH=/etc/chord-pki/join/enrollment.crt \
+      -e JOIN_KEY_PATH=/etc/chord-pki/join/enrollment.key \
+      -e JOIN_ENTRY_ADDR=node1:8046 \
+      -e JOIN_IDENTITY=node8 \
+      -e JOIN_TOKEN_ID=token-node8-001 \
+      -v "$REPO_ROOT/demo/join-materials/node8:/etc/chord-pki/join:ro" \
+      chord-pki-node1
+  )
+}
+
 run_start_keygen() {
   (
     cd "$REPO_ROOT" || exit 1
@@ -65,11 +87,12 @@ print_menu() {
   echo "3) join node 6 with cert"
   echo "4) start reshare"
   echo "5) activate staged reshare"
+  echo "6) join node 8 with cert"
 }
 
 main() {
   print_menu
-  printf "Auswahl [1-5]: "
+  printf "Auswahl [1-6]: "
   read -r choice
 
   case "$choice" in
@@ -87,6 +110,9 @@ main() {
       ;;
     5)
       run_activate_reshare
+      ;;
+    6)
+      run_join_node8_with_cert
       ;;
     *)
       echo "Ungueltige Auswahl: $choice" >&2

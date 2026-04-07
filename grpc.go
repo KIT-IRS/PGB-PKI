@@ -28,6 +28,7 @@ const (
 	controlSessionPrepareEpoch       = "control:prepare-epoch"
 	controlSessionEpochAck           = "control:epoch-ack"
 	controlSessionStartKeygen        = "control:start-keygen"
+	controlSessionOldShareholderWalk = "control:old-shareholder-walk"
 	controlSessionReshareWalk        = "control:reshare-walk"
 	controlSessionPrepareReshare     = "control:prepare-reshare"
 	controlSessionReshareAck         = "control:reshare-ack"
@@ -68,6 +69,17 @@ type partyDescriptor struct {
 	Key      []byte `json:"key,omitempty"`
 }
 
+type committeeReport struct {
+	NodeName        string   `json:"node_name,omitempty"`
+	Address         string   `json:"address,omitempty"`
+	EpochID         string   `json:"epoch_id,omitempty"`
+	PreviousEpochID string   `json:"previous_epoch_id,omitempty"`
+	CommitteeHash   string   `json:"committee_hash,omitempty"`
+	Participants    []string `json:"participants,omitempty"`
+	Threshold       int      `json:"threshold,omitempty"`
+	HoldsShare      bool     `json:"holds_share,omitempty"`
+}
+
 type controlMessage struct {
 	NodeName           string            `json:"node_name,omitempty"`
 	Address            string            `json:"address,omitempty"`
@@ -83,8 +95,11 @@ type controlMessage struct {
 	WalkID             string            `json:"walk_id,omitempty"`
 	Initiator          string            `json:"initiator,omitempty"`
 	EpochID            string            `json:"epoch_id,omitempty"`
+	OldEpochID         string            `json:"old_epoch_id,omitempty"`
+	CommitteeHash      string            `json:"committee_hash,omitempty"`
 	SnapshotHash       string            `json:"snapshot_hash,omitempty"`
 	Membership         []participantInfo `json:"membership,omitempty"`
+	CommitteeReports   []committeeReport `json:"committee_reports,omitempty"`
 	AdmissionID        string            `json:"admission_id,omitempty"`
 	CandidateNode      string            `json:"candidate_node,omitempty"`
 	EnrollmentCertPEM  []byte            `json:"enrollment_cert_pem,omitempty"`
@@ -110,11 +125,22 @@ type epochState struct {
 	Acks         map[string]bool
 }
 
+type committeeState struct {
+	EpochID         string
+	PreviousEpochID string
+	CommitteeHash   string
+	Participants    []string
+	Threshold       int
+	PartyIDs        []*tss.PartyID
+	SaveData        *eddsakeygen.LocalPartySaveData
+}
+
 type reshareState struct {
 	ID              string
 	Hash            string
 	Coordinator     string
 	Candidates      []participantInfo
+	OldEpochID      string
 	OldParticipants []string
 	OldThreshold    int
 	Threshold       int
@@ -150,6 +176,8 @@ type resharingActorState struct {
 
 type stagedReshareState struct {
 	SessionID       string
+	EpochID         string
+	PreviousEpochID string
 	OldParticipants []string
 	Participants    []string
 	Threshold       int
@@ -170,12 +198,14 @@ type TssServer struct {
 	nodeName  string
 	chordNode *concord.Concord
 
-	party           tss.Party
-	sortedParties   []*tss.PartyID
-	saveData        *eddsakeygen.LocalPartySaveData
-	activeSigning   tss.Party
-	signingSession  string
-	resharingActors map[string]map[resharingActorRole]*resharingActorState
+	party            tss.Party
+	activeCommittee  *committeeState
+	sortedParties    []*tss.PartyID
+	saveData         *eddsakeygen.LocalPartySaveData
+	activeSigning    tss.Party
+	signingSession   string
+	resharingActors  map[string]map[resharingActorRole]*resharingActorState
+	resharePreflight map[string]*committeeState
 
 	mu                 sync.RWMutex
 	participants       []string
@@ -192,7 +222,7 @@ type TssServer struct {
 	localCertDER       []byte
 	enrollmentStarted  bool
 	locked             bool
-	stagedReshares     map[string]*stagedReshareState
+	stagedCommittees   map[string]*stagedReshareState
 
 	issuedMu   sync.Mutex
 	issuedCert map[string]bool
@@ -232,7 +262,8 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 		pendingAdmissions: map[string]*pendingAdmission{},
 		admissionTokens:   map[string]bool{},
 		resharingActors:   map[string]map[resharingActorRole]*resharingActorState{},
-		stagedReshares:    map[string]*stagedReshareState{},
+		resharePreflight:  map[string]*committeeState{},
+		stagedCommittees:  map[string]*stagedReshareState{},
 	}
 
 	pb.RegisterTssTransportServer(s, tssServer)
@@ -427,7 +458,7 @@ func (s *TssServer) isCompletedResharingSession(sessionID string) bool {
 	if actors := s.resharingActors[sessionID]; len(actors) > 0 {
 		return false
 	}
-	_, ok := s.stagedReshares[sessionID]
+	_, ok := s.stagedCommittees[sessionID]
 	return ok
 }
 
@@ -539,6 +570,9 @@ func (s *TssServer) partyIDsForSession(sessionID string) []*tss.PartyID {
 			return flattenUniquePartyIDs(actors)
 		}
 	}
+	if s.activeCommittee != nil && len(s.activeCommittee.PartyIDs) > 0 {
+		return append([]*tss.PartyID(nil), s.activeCommittee.PartyIDs...)
+	}
 	return append([]*tss.PartyID(nil), s.sortedParties...)
 }
 
@@ -580,6 +614,8 @@ func (s *TssServer) handleControlMessage(msg *pb.WireMessage) (*pb.Ack, error) {
 		go s.handleEpochAck(ctrl)
 	case controlSessionStartKeygen:
 		go s.applyStartKeygen(ctrl)
+	case controlSessionOldShareholderWalk:
+		go s.handleOldShareholderWalk(msg, ctrl)
 	case controlSessionReshareWalk:
 		go s.handleReshareWalk(msg, ctrl)
 	case controlSessionPrepareReshare:
