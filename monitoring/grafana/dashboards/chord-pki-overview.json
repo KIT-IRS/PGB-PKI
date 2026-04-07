@@ -36,36 +36,7 @@
             "inspect": false
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "root_hash"
-            },
-            "properties": [
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "pill"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "epoch_id"
-            },
-            "properties": [
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "pill"
-                }
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "gridPos": {
         "h": 18,
@@ -89,7 +60,7 @@
         "sortBy": [
           {
             "desc": false,
-            "displayName": "Knoten"
+            "displayName": "Node"
           }
         ]
       },
@@ -105,7 +76,7 @@
           "refId": "A"
         }
       ],
-      "title": "Knotenstatus",
+      "title": "Node State",
       "transformations": [
         {
           "id": "organize",
@@ -134,7 +105,7 @@
               "keyshare": "Private Keyshare-Hash (individual)",
               "ldevid_hash": "LDevID-Hash (individual)",
               "locked": "Locked",
-              "node": "Knoten",
+              "node": "Node",
               "root_hash": "Chord Root CA Hash"
             }
           }

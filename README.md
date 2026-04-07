@@ -40,7 +40,7 @@ Prometheus scrapes the node metrics every 5 seconds and Grafana provisions a rea
 Access the monitoring UI locally:
 
 ```text
-Grafana:    http://localhost:3000
+Grafana:    http://localhost:3000/d/chord-pki-overview/chord-pki-overview
 Prometheus: http://localhost:9091
 ```
 

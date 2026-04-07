@@ -227,12 +227,12 @@ func renderMetrics(snapshot statusSnapshot) string {
 	writeMetricLine(&b, "chord_node_info", map[string]string{
 		"node":        snapshot.NodeName,
 		"phase":       snapshot.Phase,
-		"epoch_id":    pillValue(stringOrNA(snapshot.CurrentEpochID)),
+		"epoch_id":    stringOrNA(snapshot.CurrentEpochID),
 		"coordinator": snapshot.CurrentCoordinator,
 		"join_target": snapshot.JoinTarget,
 		"successor":   snapshot.CurrentSuccessor,
 		"locked":      lockedText(snapshot.Locked),
-		"root_hash":   pillValue(snapshot.RootHashShort),
+		"root_hash":   snapshot.RootHashShort,
 		"ldevid_hash": snapshot.LDevIDHashShort,
 		"keyshare":    snapshot.KeyshareHashShort,
 	}, 1)
@@ -408,12 +408,4 @@ func stringOrNA(value string) string {
 		return "N/A"
 	}
 	return value
-}
-
-func pillValue(value string) string {
-	escaped, err := json.Marshal([]string{value})
-	if err != nil {
-		return value
-	}
-	return string(escaped)
 }
