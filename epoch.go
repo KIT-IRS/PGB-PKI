@@ -13,6 +13,7 @@ import (
 	pb "chord-pki/mpc"
 
 	eddsakeygen "github.com/bnb-chain/tss-lib/v2/eddsa/keygen"
+	"github.com/bnb-chain/tss-lib/v2/tss"
 )
 
 // TriggerKeygenBroadcast starts a clockwise ring-walk that collects a stable participant snapshot.
@@ -20,7 +21,7 @@ func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 	s.mu.RLock()
 	if s.keygenStarted {
 		s.mu.RUnlock()
-		log.Printf("[%s] DKG already started, ignoring duplicate start trigger", s.nodeName)
+		s.logDebug("epoch", "start_trigger_ignored", F("reason", "keygen_already_started"))
 		return
 	}
 	s.mu.RUnlock()
@@ -45,7 +46,11 @@ func (s *TssServer) TriggerKeygenBroadcast(reason string) {
 		return
 	}
 
-	log.Printf("[%s] Starting membership walk %s via successor %s", s.nodeName, walkID, nextHop)
+	s.logInfo("epoch", "membership_walk_started",
+		F("walk_id", walkID),
+		F("successor", nextHop),
+		F("reason", reason),
+	)
 	if err := s.sendControl(nextHop, controlSessionMembershipWalk, ctrl); err != nil {
 		log.Printf("[%s] Failed to forward membership walk: %v", s.nodeName, err)
 	}
@@ -106,7 +111,12 @@ func (s *TssServer) finalizeMembershipWalk(ctrl controlMessage) {
 		Reason:       ctrl.Reason,
 	}
 
-	log.Printf("[%s] Membership walk %s completed with participants %v (required signers: %d)", s.nodeName, ctrl.WalkID, participantNames, required)
+	s.logInfo("epoch", "membership_walk_completed",
+		F("walk_id", ctrl.WalkID),
+		F("epoch_id", epochID),
+		F("participants", participantNames),
+		F("required_signers", required),
+	)
 	s.broadcastControlToMembership(membership, controlSessionPrepareEpoch, snapshot)
 	s.maybeStartPreparedEpoch(epochID)
 }
@@ -169,12 +179,13 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	s.mu.Lock()
 	if s.saveData != nil || s.keygenStarted {
 		s.mu.Unlock()
-		log.Printf("[%s] DKG already started, ignoring duplicate start", s.nodeName)
+		s.logDebug("dkg", "start_ignored", F("reason", "already_started"))
 		return
 	}
 	s.participants = append([]string(nil), participants...)
 	s.threshold = threshold
 	s.keygenStarted = true
+	s.lastKeygenStartAt = time.Now()
 	s.mu.Unlock()
 
 	sendMsg := func(dest string, wireBytes []byte, isBroadcast bool) {
@@ -188,8 +199,15 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 	onDkgFinished := func(data *eddsakeygen.LocalPartySaveData) {
 		s.mu.Lock()
 		s.saveData = data
+		epochID := s.currentEpochID
+		participantsCopy := append([]string(nil), s.participants...)
+		thresholdCopy := s.threshold
+		partiesCopy := append([]*tss.PartyID(nil), s.sortedParties...)
+		committee := newCommitteeState(epochID, "", participantsCopy, thresholdCopy, partiesCopy, data)
+		s.activeCommittee = committee
+		s.lastDkgCompleteAt = time.Now()
 		s.mu.Unlock()
-		log.Printf("[%s] Local keyshare stored", s.nodeName)
+		s.logInfo("dkg", "keyshare_stored")
 
 		if s.isEpochCoordinator() {
 			go func() {
@@ -199,8 +217,11 @@ func (s *TssServer) startKeygen(participants []string, threshold int) {
 		}
 	}
 
-	log.Printf("[%s] Starting threshold keygen with participants %v and threshold %d", s.nodeName, participants, threshold)
-	party, sortedParties := InitializeDKG(s.nodeName, participants, threshold, sendMsg, onDkgFinished)
+	s.logInfo("dkg", "started",
+		F("participants", participants),
+		F("threshold", threshold),
+	)
+	party, sortedParties := InitializeDKG(s.nodeName, s.currentEpochID, participants, threshold, sendMsg, onDkgFinished)
 
 	s.mu.Lock()
 	s.party = party
@@ -272,7 +293,11 @@ func (s *TssServer) maybeStartPreparedEpoch(epochID string) {
 		Participants: participants,
 		Threshold:    threshold,
 	}
-	log.Printf("[%s] Broadcasting start keygen for participants %v (required signers: %d)", s.nodeName, participants, threshold+1)
+	s.logInfo("epoch", "keygen_broadcast",
+		F("epoch_id", epochID),
+		F("participants", participants),
+		F("required_signers", threshold+1),
+	)
 	s.applyStartKeygen(ctrl)
 	s.broadcastControlToMembership(membership, controlSessionStartKeygen, ctrl)
 }
@@ -423,6 +448,29 @@ func membershipAddressForNode(membership []participantInfo, nodeName string) str
 	return ""
 }
 
+func filterMembershipByNames(membership []participantInfo, names []string) []participantInfo {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name != "" {
+			allowed[name] = true
+		}
+	}
+	filtered := make([]participantInfo, 0, len(names))
+	for _, participant := range membership {
+		if participant.NodeName != "" && allowed[participant.NodeName] {
+			filtered = append(filtered, participant)
+			delete(allowed, participant.NodeName)
+		}
+	}
+	for name := range allowed {
+		filtered = append(filtered, participantInfo{
+			NodeName: name,
+			Address:  name,
+		})
+	}
+	return filtered
+}
+
 func membershipHash(membership []participantInfo) string {
 	payload, err := json.Marshal(normalizeMembership(membership))
 	if err != nil {
@@ -463,9 +511,26 @@ func randomizedEnrollmentDelay() time.Duration {
 func (s *TssServer) markWalkSeen(walkID string) bool {
 	s.walkMu.Lock()
 	defer s.walkMu.Unlock()
-	if s.seenWalks[walkID] {
+	now := time.Now()
+	for id, expiresAt := range s.seenWalks {
+		if !expiresAt.After(now) {
+			delete(s.seenWalks, id)
+		}
+	}
+	if expiresAt, exists := s.seenWalks[walkID]; exists && expiresAt.After(now) {
 		return true
 	}
-	s.seenWalks[walkID] = true
+	s.seenWalks[walkID] = now.Add(seenWalkTTL)
 	return false
+}
+
+func (s *TssServer) cleanupExpiredWalks(now time.Time) {
+	s.walkMu.Lock()
+	defer s.walkMu.Unlock()
+
+	for walkID, expiresAt := range s.seenWalks {
+		if !expiresAt.After(now) {
+			delete(s.seenWalks, walkID)
+		}
+	}
 }

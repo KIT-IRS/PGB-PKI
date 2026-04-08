@@ -25,6 +25,34 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func (s *TssServer) loadSmartcardRootCA(path string) error {
+	rootPEM, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading %s failed: %w", path, err)
+	}
+
+	block, _ := pem.Decode(rootPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return fmt.Errorf("%s does not contain a PEM certificate", path)
+	}
+
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parsing smartcard root CA failed: %w", err)
+	}
+
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+
+	s.mu.Lock()
+	s.smartcardRootCert = cert
+	s.smartcardRootPool = pool
+	s.mu.Unlock()
+
+	s.logDebug("cert", "smartcard_root_CA_loaded", F("path", path))
+	return nil
+}
+
 func (s *TssServer) generateAndBroadcastRootCertificate() {
 	for attempt := 1; attempt <= 10; attempt++ {
 		s.mu.RLock()
@@ -49,7 +77,7 @@ func (s *TssServer) generateAndBroadcastRootCertificate() {
 			SerialNumber: big.NewInt(time.Now().UnixNano()),
 			Subject: pkix.Name{
 				CommonName:         "Distributed Chord-PKI Root CA",
-				Organization:       []string{"Chord-PKI Research"},
+				Organization:       []string{"Chord-PKI"},
 				OrganizationalUnit: []string{"Distributed Root CA"},
 				Country:            []string{"DE"},
 			},
@@ -98,13 +126,14 @@ func (s *TssServer) installRootCertificate(rootDER []byte) error {
 	s.mu.Lock()
 	s.rootCertDER = append([]byte(nil), rootDER...)
 	s.rootCert = cert
+	s.lastRootInstallAt = time.Now()
 	s.mu.Unlock()
 
 	if err := writeCertificatePEM("chord-root-ca.crt", rootDER); err != nil {
 		return err
 	}
 
-	log.Printf("[%s] Root CA installed at chord-root-ca.crt", s.nodeName)
+	s.logInfo("cert", "chord_root_CA_installed", F("path", "chord-root-ca.crt"))
 	return nil
 }
 
@@ -123,7 +152,7 @@ func (s *TssServer) ensureEnrollment() {
 func (s *TssServer) enrollLocalNode() {
 	for {
 		delay := randomizedEnrollmentDelay()
-		log.Printf("[%s] Waiting %s before requesting LDevID", s.nodeName, delay)
+		s.logDebug("cert", "ldevid_request_waiting", F("delay", delay.String()))
 		time.Sleep(delay)
 
 		privKey, csrBytes, err := s.buildLocalCSR()
@@ -139,6 +168,7 @@ func (s *TssServer) enrollLocalNode() {
 			time.Sleep(2 * time.Second)
 			continue
 		}
+		s.logInfo("cert", "ldevid_request_started", F("coordinator", coordinator))
 
 		conn, err := grpc.NewClient(coordinator+":8046", grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -169,7 +199,7 @@ func (s *TssServer) enrollLocalNode() {
 			continue
 		}
 
-		log.Printf("[%s] LDevID enrollment complete", s.nodeName)
+		s.logInfo("cert", "ldevid_enrollment_completed")
 		return
 	}
 }
@@ -185,8 +215,8 @@ func (s *TssServer) buildLocalCSR() (ed25519.PrivateKey, []byte, error) {
 			CommonName:         fmt.Sprintf("%s.chord-pki.cluster", s.nodeName),
 			Country:            []string{"DE"},
 			Province:           []string{"Baden-Wuerttemberg"},
-			Locality:           []string{"University-Town"},
-			Organization:       []string{"Chord-PKI Research"},
+			Locality:           []string{"Karlsruhe"},
+			Organization:       []string{"Chord-PKI"},
 			OrganizationalUnit: []string{"Node-Identity"},
 		},
 		SignatureAlgorithm: x509.PureEd25519,
@@ -200,7 +230,7 @@ func (s *TssServer) buildLocalCSR() (ed25519.PrivateKey, []byte, error) {
 	return privKey, csrBytes, nil
 }
 
-func (s *TssServer) installLeafCertificate(privKey ed25519.PrivateKey, certDER []byte) error {
+func (s *TssServer) installLeafCertificate(privKey crypto.PrivateKey, certDER []byte) error {
 	s.mu.RLock()
 	rootCert := s.rootCert
 	s.mu.RUnlock()
@@ -227,9 +257,13 @@ func (s *TssServer) installLeafCertificate(privKey ed25519.PrivateKey, certDER [
 	s.mu.Lock()
 	s.localPrivKey = privKey
 	s.localCertDER = append([]byte(nil), certDER...)
+	s.lastLDevIDAt = time.Now()
 	s.mu.Unlock()
 
-	log.Printf("[%s] Certificate saved to LDevID-%s.crt", s.nodeName, s.nodeName)
+	s.logInfo("cert", "ldevid_installed",
+		F("certificate_path", fmt.Sprintf("LDevID-%s.crt", s.nodeName)),
+		F("private_key_path", fmt.Sprintf("LDevID-%s.key", s.nodeName)),
+	)
 	return nil
 }
 
@@ -251,7 +285,7 @@ func (s *TssServer) markCertificateIssued(nodeName string) {
 	}
 	s.issuedMu.Unlock()
 
-	log.Printf("[%s] Issued certificate for %s", s.nodeName, nodeName)
+	s.logInfo("cert", "ldevid_issued", F("issued_for", nodeName))
 
 	s.mu.RLock()
 	locked := s.locked
@@ -296,9 +330,13 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("CSR signature invalid: %v", err)
 	}
 
-	template := &x509.Certificate{
+	return buildLeafCertificateTemplate(csr.Subject, csr.PublicKey), nil
+}
+
+func buildLeafCertificateTemplate(subject pkix.Name, publicKey any) *x509.Certificate {
+	return &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      csr.Subject,
+		Subject:      subject,
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().AddDate(1, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
@@ -306,10 +344,8 @@ func (s *TssServer) handleCSR(csrBytes []byte) (*x509.Certificate, error) {
 
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-		PublicKey:             csr.PublicKey,
+		PublicKey:             publicKey,
 	}
-
-	return template, nil
 }
 
 // createTBSBytes lets Go assemble a temporary certificate and then extracts only the

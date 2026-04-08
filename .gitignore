@@ -57,6 +57,7 @@ cmake-build-debug/
 *.log 
 *.bak 
 *.swp 
+*.srl
 
 # vcpkg
 vcpkg_installed/
@@ -73,3 +74,4 @@ Testing/
 
 # Go
 chord-pki
+.gocache/

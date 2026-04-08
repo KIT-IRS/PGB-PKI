@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: chord-pki-nodes
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - node1:9090
+          - node2:9090
+          - node3:9090
+          - node4:9090
+          - node5:9090
+          - node6:9090
+          - node7:9090
+          - node8:9090
+          - node9:9090

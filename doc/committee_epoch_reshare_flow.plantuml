@@ -1,0 +1,88 @@
+@startuml
+title Committee Epoch Reshare Flow with Decentralized Old-Committee Confirmation
+
+actor "Operator" as Operator
+participant "Reshare Starter" as Starter
+participant "Chord Ring" as Ring
+participant "Old Shareholders" as Old
+participant "Candidate Nodes" as Candidates
+participant "Review / Voting" as Review
+participant "Staged Committee\n(epoch N+1)" as Staged
+
+== 1. Trigger ==
+Operator -> Starter : start reshare
+Starter -> Starter : load local activeCommittee\n(epoch N)
+
+== 2. Old Shareholder Discovery ==
+Starter -> Ring : start old-shareholder walk
+Ring -> Old : forward walk clockwise
+Old -> Old : if local share is active,\nreport EpochID, PreviousEpochID,\nCommitteeHash, Participants,\nThreshold, HoldsShare=true
+Old --> Starter : collected shareholder reports
+
+Starter -> Starter : group reports by EpochID + CommitteeHash
+
+alt enough old shareholders confirm same generation
+  Starter -> Starter : confirm oldCommittee = epoch N
+  Starter -> Starter : warn about deviating reports,\nif some shareholders disagree
+else mismatch or too few matching reports
+  Starter -> Starter : abort resharing
+  return
+end
+
+== 3. New Candidate Discovery ==
+Starter -> Ring : start new-candidate walk
+Ring -> Candidates : forward walk clockwise
+Candidates -> Candidates : if valid LDevID is installed,\nreport node as candidate\notherwise skip local candidate entry
+Candidates --> Starter : collected candidate set
+
+== 4. Review And Approval ==
+Starter -> Review : send candidate set + oldCommittee(epoch N)
+loop for each candidate
+  Review -> Candidates : send challenge
+  Candidates --> Review : signed challenge + certificate
+  Review -> Review : verify certificate chain,\nidentity binding and proof of possession
+end
+
+Review -> Review : old shareholders vote
+
+alt quorum approves
+  Starter -> Starter : build proposed new committee\n(epoch N+1)
+  Starter -> Starter : derive generation-scoped PartyIDs\nfor epoch N+1
+else rejected
+  Starter -> Starter : abort resharing
+  return
+end
+
+== 5. Resharing ==
+Starter -> Old : start resharing as old committee\n(epoch N)
+Starter -> Candidates : start resharing as new committee\n(epoch N+1)
+Old -> Staged : old actors contribute shares\nusing PartyIDs from epoch N
+Candidates -> Staged : new actors receive shares\nusing PartyIDs from epoch N+1
+Staged -> Staged : store stagedCommitteeState\nwith PreviousEpochID = epoch N
+
+== 6. Activation ==
+Operator -> Starter : activate staged committee
+Starter -> Staged : validate PreviousEpochID\nagainst local activeCommittee
+Staged --> Candidates : nodes in epoch N+1\npromote staged share
+Staged --> Old : old-only nodes retire local share
+Starter -> Starter : activeCommittee = epoch N+1
+
+note over Starter,Old
+The old committee is not reconstructed solely from
+one coordinator's in-memory fields.
+It is locally stored on each shareholder and
+confirmed by a decentralized preflight walk.
+If some shareholders report a different epoch or
+committee hash, the starter logs warnings and only
+continues if enough matching old shareholders exist.
+end note
+
+note over Old,Candidates
+EpochID identifies the committee generation.
+PartyID identifies a participant inside one specific
+generation for tss-lib routing and cryptographic roles.
+An overlap node keeps the same node identity but gets
+a different PartyID in epoch N and epoch N+1.
+end note
+
+@enduml

@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
-	"log"
+	"math/rand"
 	"sort"
 	"time"
 
@@ -21,16 +21,19 @@ import (
 func (s *TssServer) waitForTargetParty(sessionID string, timeout time.Duration) tss.Party {
 	deadline := time.Now().Add(timeout)
 	for {
-		s.mu.RLock()
 		targetParty := s.party
 		if sessionID != "" {
+			s.mu.RLock()
 			if s.signingSession == sessionID {
 				targetParty = s.activeSigning
 			} else {
 				targetParty = nil
 			}
+			s.mu.RUnlock()
+			if targetParty == nil {
+				targetParty = s.activeResharingParty(sessionID)
+			}
 		}
-		s.mu.RUnlock()
 
 		if targetParty != nil {
 			return targetParty
@@ -45,7 +48,10 @@ func (s *TssServer) waitForTargetParty(sessionID string, timeout time.Duration) 
 // StartSigning is invoked on helper nodes before the epoch coordinator starts a threshold signing round.
 // Helpers accept at most one active signing session at a time.
 func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignRequest) (*pb.Ack, error) {
-	log.Printf("[%s] Internal start signal received for session %s", s.nodeName, req.SessionId)
+	s.logDebug("signing", "helper_session_started",
+		F("session", req.SessionId),
+		F("participants", req.Participants),
+	)
 
 	s.mu.RLock()
 	saveData := s.saveData
@@ -126,6 +132,11 @@ func (s *TssServer) signCertificate(requester string, tbsBytes []byte) ([]byte, 
 	if len(participants) == 0 {
 		return nil, fmt.Errorf("no signing participants available")
 	}
+	s.logDebug("signing", "helper_selected",
+		F("session", sessionID),
+		F("requester", requester),
+		F("participants", participants),
+	)
 
 	sigData, err := s.runThresholdSignature(sessionID, participants, tbsBytes)
 	if err != nil {
@@ -184,7 +195,7 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 
 	select {
 	case sigData := <-endCh:
-		log.Printf("[%s] Threshold signing finished for session %s", s.nodeName, sessionID)
+		s.logInfo("signing", "session_completed", F("session", sessionID))
 		return sigData, nil
 	case <-time.After(60 * time.Second):
 		return nil, fmt.Errorf("signing session %s timed out", sessionID)
@@ -194,14 +205,50 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 func (s *TssServer) selectSigningParticipants() []string {
 	s.mu.RLock()
 	participants := append([]string(nil), s.participants...)
+	localNode := s.nodeName
 	s.mu.RUnlock()
 
 	sort.Strings(participants)
 	required := requiredSigners(len(participants))
-	if len(participants) > required {
-		participants = participants[:required]
+	if len(participants) <= required {
+		return participants
 	}
-	return participants
+
+	selected := make([]string, 0, required)
+	selected = append(selected, localNode)
+
+	others := make([]string, 0, len(participants)-1)
+	for _, participant := range participants {
+		if participant != localNode {
+			others = append(others, participant)
+		}
+	}
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(others), func(i, j int) {
+		others[i], others[j] = others[j], others[i]
+	})
+
+	needed := required - 1
+	if needed > len(others) {
+		needed = len(others)
+	}
+	selected = append(selected, others[:needed]...)
+
+	if len(selected) < required {
+		for _, participant := range participants {
+			if participant == localNode || containsString(selected, participant) {
+				continue
+			}
+			selected = append(selected, participant)
+			if len(selected) == required {
+				break
+			}
+		}
+	}
+
+	sort.Strings(selected)
+	return selected
 }
 
 func (s *TssServer) getParticipants() []string {
