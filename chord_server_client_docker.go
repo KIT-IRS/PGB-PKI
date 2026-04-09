@@ -89,13 +89,15 @@ func main() {
 		tssHandler.noteRingCreated()
 		LogInfo(nodeName, "cluster", "ring_created", F("bind_addr", bindAddr))
 	} else {
-		if !useJoinCert {
-			if err := ensureOpenJoinAllowed(tssHandler, nodeName, joinAddr); err != nil {
-				log.Fatalf("[%s] Join rejected by cluster policy: %v", nodeName, err)
-			}
+		joinAllowed, err := queryJoinPolicy(tssHandler, nodeName, joinAddr)
+		if err != nil {
+			log.Fatalf("[%s] Join rejected by cluster policy: %v", nodeName, err)
 		}
 
-		if useJoinCert {
+		if !joinAllowed {
+			if !useJoinCert {
+				log.Fatalf("[%s] Join rejected by cluster policy: cluster is locked; start the node with USE_JOIN_CERT=true and enrollment materials", nodeName)
+			}
 			if joinEntryAddr == "" {
 				joinEntryAddr = strings.Split(joinAddr, ":")[0] + ":8046"
 			}
@@ -107,7 +109,6 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		var err error
 		for i := 0; i < 5; i++ {
 			err = node.Join(ctx, joinAddr)
 			if err == nil {
@@ -157,13 +158,13 @@ func main() {
 	}
 }
 
-func ensureOpenJoinAllowed(tssHandler *TssServer, nodeName string, joinAddr string) error {
+func queryJoinPolicy(tssHandler *TssServer, nodeName string, joinAddr string) (bool, error) {
 	entryNode := strings.Split(joinAddr, ":")[0]
 	entryGrpcAddr := entryNode + ":8046"
 
 	conn, err := grpc.NewClient(entryGrpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		return fmt.Errorf("connecting to %s failed: %w", entryGrpcAddr, err)
+		return false, fmt.Errorf("connecting to %s failed: %w", entryGrpcAddr, err)
 	}
 	defer conn.Close()
 
@@ -178,17 +179,14 @@ func ensureOpenJoinAllowed(tssHandler *TssServer, nodeName string, joinAddr stri
 		FromNode: nodeName,
 	})
 	if err != nil {
-		return fmt.Errorf("requesting join policy failed: %w", err)
+		return false, fmt.Errorf("requesting join policy failed: %w", err)
 	}
 
 	allowed, _, _, _, err := tssHandler.waitForAdmissionResult("join-policy:"+nodeName, 5*time.Second)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !allowed {
-		return fmt.Errorf("cluster is locked; start the node with USE_JOIN_CERT=true and enrollment materials")
-	}
-	return nil
+	return allowed, nil
 }
 
 func attemptAdmissionJoin(tssHandler *TssServer, nodeName string, entryAddr string, certPath string, keyPath string, identity string, tokenID string) error {
@@ -253,15 +251,15 @@ func attemptAdmissionJoin(tssHandler *TssServer, nodeName string, entryAddr stri
 	}
 
 	approved, resultErr, finalCertDER, rootCertDER, err := tssHandler.waitForAdmissionResult(admissionID, 15*time.Second)
-	if err != nil {
-		return err
-	}
-	if !approved {
-		if resultErr != "" {
-			return fmt.Errorf(resultErr)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("admission request was rejected")
-	}
+		if !approved {
+			if resultErr != "" {
+				return fmt.Errorf("%s", resultErr)
+			}
+			return fmt.Errorf("admission request was rejected")
+		}
 	if len(rootCertDER) == 0 || len(finalCertDER) == 0 {
 		return fmt.Errorf("admission succeeded but no LDevID material was returned")
 	}

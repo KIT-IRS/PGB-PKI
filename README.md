@@ -159,6 +159,9 @@ Behavior of this mode:
 - the candidate installs `chord-root-ca.crt` and `LDevID-<node>.crt`
 - only after successful internal certificate installation does the normal `JOIN_ADDR` ring join continue
 
+If a node is started with `USE_JOIN_CERT=true` before the cluster is `locked`, it still takes the normal open-join path.
+The enrollment materials are only used when the cluster policy reports that post-lock admission is required.
+
 If a node is started after `locked` without `USE_JOIN_CERT=true`, the cluster rejects the join before Chord membership is established.
 That should be tested as a separate negative case after the lock has already been reached.
 
