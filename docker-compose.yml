@@ -9,6 +9,10 @@ services:
       - METRICS_ADDR=0.0.0.0:9090
     ports:
       - "7946:7946"
+    networks:
+      default:
+        aliases:
+          - chord-ring-node # for prometheus monitoring
 
   node2:
     build: .
@@ -20,6 +24,10 @@ services:
       - METRICS_ADDR=0.0.0.0:9090
     depends_on:
       - node1
+    networks:
+      default:
+        aliases:
+          - chord-ring-node # for prometheus monitoring
 
   node3:
     build: .
@@ -31,6 +39,10 @@ services:
       - METRICS_ADDR=0.0.0.0:9090
     depends_on:
       - node1
+    networks:
+      default:
+        aliases:
+          - chord-ring-node # for prometheus monitoring
 
 
   node4:
@@ -43,6 +55,10 @@ services:
       - METRICS_ADDR=0.0.0.0:9090
     depends_on:
       - node1
+    networks:
+      default:
+        aliases:
+          - chord-ring-node # for prometheus monitoring
 
   node5:
     build: .
@@ -54,6 +70,10 @@ services:
       - METRICS_ADDR=0.0.0.0:9090
     depends_on:
       - node1
+    networks:
+      default:
+        aliases:
+          - chord-ring-node # for prometheus monitoring
 
   prometheus:
     image: prom/prometheus:v3.5.0
