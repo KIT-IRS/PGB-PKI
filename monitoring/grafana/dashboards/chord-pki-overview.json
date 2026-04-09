@@ -115,7 +115,7 @@
     }
   ],
   "preload": false,
-  "refresh": "2s",
+  "refresh": "auto",
   "schemaVersion": 41,
   "tags": [
     "chord",
