@@ -14,6 +14,7 @@ run_join_node7_without_cert() {
     --name chord-pki-node7-1 \
     --network chord-pki_default \
     --network-alias node7 \
+    --network-alias chord-ring-node \
     -e NODE_NAME=node7 \
     -e BIND_ADDR=0.0.0.0:7946 \
     -e ADV_ADDR=node7:7946 \
@@ -32,6 +33,7 @@ run_join_node6_with_cert() {
       --name chord-pki-node6-1 \
       --network chord-pki_default \
       --network-alias node6 \
+      --network-alias chord-ring-node \
       -e NODE_NAME=node6 \
       -e BIND_ADDR=0.0.0.0:7946 \
       -e ADV_ADDR=node6:7946 \
@@ -54,6 +56,7 @@ run_join_node8_with_cert() {
       --name chord-pki-node8-1 \
       --network chord-pki_default \
       --network-alias node8 \
+      --network-alias chord-ring-node \
       -e NODE_NAME=node8 \
       -e BIND_ADDR=0.0.0.0:7946 \
       -e ADV_ADDR=node8:7946 \
