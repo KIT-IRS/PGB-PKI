@@ -75,3 +75,7 @@ Testing/
 # Go
 chord-pki
 .gocache/
+
+# testing
+test/robotframework/
+test/out/

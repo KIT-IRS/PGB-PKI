@@ -13,7 +13,10 @@ fi
 DEVICE_NAME=$1
 
 # File structure
-BASE_DIR="demo"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BASE_DIR="$REPO_ROOT/demo"
+
 CA_DIR="$BASE_DIR/smartcard-root-ca"
 DEVICE_DIR="$BASE_DIR/join-materials/$DEVICE_NAME"
 
