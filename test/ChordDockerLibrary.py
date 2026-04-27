@@ -19,10 +19,12 @@ class ChordDockerLibrary:
 
         return repo_root
 
+    # used only if run independently of the startup script
     def start_ring(self):
         subprocess.run(["docker", "compose", "up", "-d", "--build"], cwd=self._get_project_root(), check=True)
         time.sleep(15)
 
+    # used only if run independently of the startup script
     def stop_ring(self):
         subprocess.run(["docker", "compose", "down", "-v"], cwd=self._get_project_root(), check=True)
         subprocess.run(["docker", "kill", "chord-pki-node7-1"], cwd=self._get_project_root(), check=True)
@@ -31,11 +33,21 @@ class ChordDockerLibrary:
         container = self.docker_client.containers.get(node_name)
         container.kill(signal="SIGUSR1")
 
+    def trigger_reshare(self, node_name):
+        container_name = f"chord-pki-{node_name}-1"
+        subprocess.run(["docker", "kill", "-s", "HUP", container_name], check=True)
+
+    def activate_reshare(self, node_name):
+        container_name = f"chord-pki-{node_name}-1"
+        subprocess.run(["docker", "kill", "-s", "QUIT", container_name], check=True)
+
+    # TODO: not tested yet
     def simulate_node_failure(self, node_name):
         network = self.docker_client.networks.get("chord-pki_default")
         container = self.docker_client.containers.get(node_name)
         network.disconnect(container)
 
+    # this checks prometheus for changes
     def wait_until_metric_matches(self, query, expected_value, timeout):
         timeout_time = time.time() + float(timeout)
         while time.time() < timeout_time:
@@ -107,5 +119,38 @@ class ChordDockerLibrary:
         print(f"-> Mounte Volume: {host_volume_path}")
 
         subprocess.run(cmd, check=True)
+
+    def get_keyshare(self, node_name):
+        query = f'chord_node_info{{node="{node_name}"}}'
+
+        response = requests.get(f"{self.prom_url}/api/v1/query", params={'query': query})
+        data = response.json()
+
+        if data['status'] == 'success':
+            results = data['data']['result']
+
+            if len(results) > 0:
+                labels = results[0]['metric']
+
+                keyshare = labels.get('keyshare')
+
+                return keyshare
+
+        return None
+
+    def wait_until_keyshare_changes(self, node_name, old_keyshare, timeout):
+        timeout_time = time.time() + float(timeout)
+
+        while time.time() < timeout_time:
+            current_keyshare = self.get_keyshare(node_name)
+
+            if current_keyshare is not None and current_keyshare != old_keyshare:
+                return current_keyshare
+
+            time.sleep(2)
+
+        raise TimeoutError(f"Keyshare from {node_name} did not change within timeout of {timeout}s.")
+
+
 
 

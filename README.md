@@ -1,11 +1,20 @@
 # Chord PKI
 
-## Demo Fixtures
+## Run automated tests ...
+From the project root, run
+```bash
+test/run_tests.sh
+```
+the script manages the rest :-)
+
+## ... or start manually with Docker Compose
+
+### Demo Fixtures
 
 The repository intentionally contains reproducible demo certificates and private keys under `demo/`.
 They exist only to demonstrate the post-lock admission flow locally and are not intended for real deployments.
 
-### Generate new demo certificates
+#### Generate new demo certificates
 Run the following command to generate a new node enrollment certificate. This checks if a smartcard-root-ca is present under `demo/smartcard-root-ca/`, if so, uses it for signing the enrollment certificate. If not, it generates new `smartcard-root-ca.crt` and `smartcard-root-private.key`:
 ```bash
 ./generate_enrollment_cert.sh <node-name>
@@ -15,8 +24,6 @@ Example for `node9`:
 ```bash
 ./generate_enrollment_cert.sh node9
 ```
-
-## Start with Docker Compose
 
 Start the cluster from the project root:
 

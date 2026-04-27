@@ -2,14 +2,17 @@
 
 shopt -s nullglob
 
+# First setup python virtual environment
 VENV_DIR="robotframework"
 REQ_FILE="requirements.txt"
 
 if [ ! -d "$VENV_DIR" ]; then
     echo "Virtual env '$VENV_DIR' not found. Creating..."
 
+    # create new venv
     python3 -m venv "$VENV_DIR"
 
+    # activate venv
     source "$VENV_DIR/bin/activate"
 
     if [ -f "$REQ_FILE" ]; then
@@ -24,11 +27,15 @@ else
     source "$VENV_DIR/bin/activate"
 fi
 
+
+# check if robot framework is working
 if ! command -v robot &> /dev/null; then
     echo "Robot framework not found. Exit."
     exit 1
 fi
 
+# with this false, this script manages the docker instance
+# set to true if you want to run docker externally (e.g. in a console window)
 EXTERNAL_DOCKER=false
 
 for arg in "$@"; do
@@ -42,25 +49,30 @@ cleanup() {
         echo "Cleaning up docker"
         docker compose down -v
         docker rm -f chord-pki-node6-1
+        docker rm -f chord-pki-node7-1
     fi
 }
 
 trap cleanup EXIT
 
+# start docker using default compose file from project root
 if [ "$EXTERNAL_DOCKER" = false ]; then
     docker compose up -d --build --wait
 fi
 
+# used to generate new enrollment certs for testing purposes
 cd ../scripts/ || return
 ./generate_enrollment_cert.sh node7
 cd ../test/ || return
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
+# start ring startup first to ensure that the ring is up and running
 robot --outputdir "out/${TIMESTAMP}_ring_startup.robot" ring_startup.robot
 
 count=0
 
+# next run every *.robot file
 for file in *.robot; do
   if [ -f "$file" ]; then
     if [ "$file" != "ring_startup.robot" ]; then
@@ -74,5 +86,5 @@ for file in *.robot; do
   fi
 done
 
-# venv deaktivieren
+# deactivate venv
 deactivate
