@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chord PKI - Active Ring & Inspector</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+        }
+
+        body {
+            background-color: #0f172a;
+            color: #e2e8f0;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            padding: 20px;
+            overflow: hidden;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 20px;
+            background-color: #1e293b;
+            border-radius: 8px;
+            border: 1px solid #334155;
+            margin-bottom: 20px;
+        }
+
+        .metric-group {
+            display: flex;
+            gap: 30px;
+        }
+        .metric {
+            display: flex;
+            flex-direction: column;
+        }
+        .metric-label {
+            font-size: 11px;
+            color: #64748b;
+            text-transform: uppercase;
+        }
+        .metric-value {
+            font-family: monospace;
+            font-size: 18px;
+            color: #38bdf8;
+            font-weight: bold;
+        }
+
+        .main-grid {
+            display: grid;
+            grid-template-columns: 2fr 1fr;
+            grid-template-rows: 1fr auto auto;
+            gap: 20px;
+            flex-grow: 1;
+            min-height: 0;
+        }
+
+        .panel-ring { grid-column: 1 / 2; grid-row: 1 / 2; }
+        .panel-controls { grid-column: 1 / 2; grid-row: 2 / 3; }
+        .panel-ops { grid-column: 1 / 2; grid-row: 3 / 4; }
+        .panel-details { grid-column: 2 / 3; grid-row: 1 / 2; }
+        .panel-log { grid-column: 2 / 3; grid-row: 2 / 4; min-height: 250px; }
+
+        .panel {
+            background-color: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+
+        h2 {
+            color: #94a3b8;
+            font-size: 14px;
+            margin-bottom: 15px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            border-bottom: 1px solid #334155;
+            padding-bottom: 5px;
+        }
+
+        #ring-container {
+            flex-grow: 1;
+            position: relative;
+            min-height: 250px;
+        }
+
+        svg {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        .node {
+            position: absolute;
+            width: 50px;
+            height: 50px;
+            background-color: #1e3a8a;
+            border: 3px solid #38bdf8;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-family: monospace;
+            font-size: 14px;
+            color: white;
+            box-shadow: 0 0 15px rgba(56, 189, 248, 0.4);
+            transform: translate(-50%, -50%);
+            z-index: 3;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .node:hover {
+            transform: translate(-50%, -50%) scale(1.15);
+            box-shadow: 0 0 20px rgba(255, 255, 255, 0.3);
+            border-color: #fff;
+        }
+
+        .node-selected {
+            background-color: #ea580c !important;
+            border-color: #fff !important;
+            transform: translate(-50%, -50%) scale(1.2) !important;
+            box-shadow: 0 0 25px rgba(234, 88, 12, 0.7) !important;
+            z-index: 10 !important;
+        }
+
+        .root-ca-hub {
+            position: absolute;
+            width: 70px;
+            height: 70px;
+            background-color: #0f172a;
+            border: 2px solid #f59e0b;
+            border-radius: 50%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #f59e0b;
+            transform: translate(-50%, -50%);
+            z-index: 2;
+            box-shadow: 0 0 20px rgba(245, 158, 11, 0.15);
+        }
+        .root-ca-title {
+            font-size: 10px;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+        }
+        .root-ca-hash {
+            font-size: 9px;
+            font-family: monospace;
+            color: #cbd5e1;
+            margin-top: 2px;
+        }
+
+        .detail-row {
+            display: flex; justify-content: space-between; padding: 10px 0;
+            border-bottom: 1px solid #334155; font-family: monospace; font-size: 13px;
+        }
+        .detail-key { color: #94a3b8; }
+        .detail-val { color: #cbd5e1; }
+
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 10px;
+        }
+
+        button {
+            padding: 12px; border: none; border-radius: 5px; font-weight: bold;
+            cursor: pointer; color: white; transition: 0.2s;
+        }
+
+        button:active { transform: translateY(2px); }
+        .btn-start { background-color: #0284c7; }
+        .btn-start:hover { background-color: #0369a1; }
+        .btn-add { background-color: #059669; }
+        .btn-add:hover { background-color: #047857; }
+        .btn-keygen { background-color: #d97706; }
+        .btn-keygen:hover { background-color: #b45309; }
+        .btn-reshare { background-color: #7c3aed; }
+        .btn-reshare:hover { background-color: #6d28d9; }
+
+        #log-container {
+            background-color: #020617;
+            color: #10b981;
+            font-family: monospace;
+            font-size: 12px;
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #334155;
+            flex-grow: 1;
+            overflow-y: auto;
+        }
+        .log-time {
+            color: #64748b;
+            margin-right: 8px;
+        }
+
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 13px;
+            font-family: monospace;
+            margin-bottom: 5px;
+        }
+
+    </style>
+</head>
+<body>
+
+<header>
+    <div style="display: flex; align-items: center; gap: 15px;">
+        <img src="icon_custom.svg" alt="IRS_LOGO" height="40px">
+        <div>
+            <h1 style="color: #38bdf8; font-size: 20px; margin-bottom: 2px;">CHORD PKI</h1>
+            <span style="font-size: 12px; color: #94a3b8;">Topology & Control</span>
+        </div>
+    </div>
+    <div class="metric-group">
+        <div class="metric">
+            <span class="metric-label">Network Status</span>
+            <span class="metric-value" style="color: #10b981;">OPERATIONAL</span>
+        </div>
+        <div class="metric">
+            <span class="metric-label">Root Hash</span>
+            <span class="metric-value" id="ui-root-hash">A627E</span>
+        </div>
+        <div class="metric">
+            <span class="metric-label">Active Epoch</span>
+            <span class="metric-value">EPOCH-17739...</span>
+        </div>
+    </div>
+</header>
+
+<div class="main-grid">
+    <div class="panel panel-ring">
+        <h2>Active Chord Ring</h2>
+        <div id="ring-container">
+            <svg id="arrows-svg">
+                <defs>
+                    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="8" refY="3.5" orient="auto">
+                        <polygon points="0 0, 10 3.5, 0 7" fill="#64748b" />
+                    </marker>
+                </defs>
+                <g id="trust-lines"></g>
+                <g id="paths"></g>
+            </svg>
+
+            <div id="root-ca-hub" class="root-ca-hub">
+                <span class="root-ca-title">ROOT CERT</span>
+                <span class="root-ca-hash">A627E</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="panel panel-controls">
+        <div class="controls">
+            <button class="btn-start" onclick="executeCommand('CMD: docker compose up -d', 'Adding node 6...')">Add Node</button>
+            <button class="btn-add" onclick="executeCommand('CMD: Start keygen.', 'Starting keygen')">Start Keygen</button>
+            <button class="btn-keygen" onclick="executeCommand('CMD: Keygen via SIGUSR1 initiated.', 'Generating Keys...')">Stage Reshare</button>
+            <button class="btn-reshare" onclick="executeCommand('CMD: Reshare via QUIT activated.', 'Resharing Keys...')">Activate Reshare</button>
+        </div>
+    </div>
+
+    <div class="panel panel-ops">
+        <h2>System Health & Operations</h2>
+        <div class="stat-row">
+            <span style="color: #94a3b8;">Current number of nodes:</span>
+            <span style="color: #cbd5e1;">5</span>
+        </div>
+
+        <div class="stat-row" style="margin-top: 10px;">
+            <span style="color: #94a3b8;">Current Operation:</span>
+            <span id="ui-current-op" style="color: #10b981; font-weight: bold;">Idle</span>
+        </div>
+    </div>
+
+    <div class="panel panel-details">
+        <h2>Node Inspector</h2>
+        <div id="node-info-placeholder" style="color: #64748b; font-size: 13px; text-align: center; margin-top: 40px;">
+            Select a node in the ring to view chord details.
+        </div>
+        <div id="node-info-content" style="display: none;">
+            <div class="detail-row"><span class="detail-key">Node ID:</span><span class="detail-val" id="det-id">-</span></div>
+            <div class="detail-row"><span class="detail-key">Phase:</span><span class="detail-val" id="det-phase">-</span></div>
+            <div class="detail-row"><span class="detail-key">Successor:</span><span class="detail-val" id="det-succ">-</span></div>
+            <div class="detail-row"><span class="detail-key">Target:</span><span class="detail-val" id="det-target">-</span></div>
+            <div class="detail-row" style="flex-direction: column; align-items: flex-start; border-bottom: none;">
+                <span class="detail-key">LDevID Hash:</span>
+                <span class="detail-val" id="det-hash" style="font-size: 11px; margin-top: 8px; word-break: break-all; color: #f59e0b;">-</span>
+            </div>
+            <div class="detail-row" style="flex-direction: column; align-items: flex-start; border-bottom: none;">
+                <span class="detail-key">Private Keyshare:</span>
+                <span class="detail-val" id="det-keyshare" style="font-size: 11px; margin-top: 8px; word-break: break-all; color: #f59e0b;">-</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="panel panel-log">
+        <h2>System Event Log</h2>
+        <div id="log-container"></div>
+    </div>
+
+</div>
+
+<script>
+    const nodesData = [
+        { id: 'N1', phase: 'locked', succ: 'N2', target: '192.0.0.2:7946', hash: '77ec24ec8af61a99d3f28c10dbf73dcf', keyshare: '6c1aaf66afcb0d022a91571246fe1da1' },
+        { id: 'N2', phase: 'locked', succ: 'N3', target: '192.0.0.3:7946', hash: 'bdd616324d2327fb0b0357e41126dd13', keyshare: '64fbb6caee39921a464cb56bf877947c' },
+        { id: 'N3', phase: 'locked', succ: 'N4', target: '192.0.0.4:7946', hash: '7282bfea61a5b7f019169fa7d8486410', keyshare: '60edcb073056d71cdba7a36bb0b5889a' },
+        { id: 'N4', phase: 'locked', succ: 'N5', target: '192.0.0.5:7946', hash: 'ec88118786dd11bd8b7e70bbbc455732', keyshare: 'c150e8d035771e851330a315fbbd7960' },
+        { id: 'N5', phase: 'locked', succ: 'N1', target: '192.0.0.1:7946', hash: '0572a051816a176024e8b3184d070ea6', keyshare: '3d5a9fe900501c8b4fbe887c365c50e3' }
+    ];
+
+    let selectedNodeId = null;
+
+    const container = document.getElementById('ring-container');
+    const svgPaths = document.getElementById('paths');
+    const svgTrustLines = document.getElementById('trust-lines');
+    const rootCaHub = document.getElementById('root-ca-hub');
+
+    function drawTopology() {
+        document.querySelectorAll('.node').forEach(el => el.remove());
+        svgPaths.innerHTML = '';
+        svgTrustLines.innerHTML = '';
+
+        const rect = container.getBoundingClientRect();
+
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+
+        rootCaHub.style.left = `${centerX}px`;
+        rootCaHub.style.top = `${centerY}px`;
+
+        const ringRadius = Math.min(centerX, centerY) * 0.7;
+        const nodeRadius = 25;
+        let nodePositions = [];
+
+        nodesData.forEach((node, index) => {
+            const angle = (index / nodesData.length) * 2 * Math.PI - (Math.PI / 2);
+            const x = centerX + ringRadius * Math.cos(angle);
+            const y = centerY + ringRadius * Math.sin(angle);
+            nodePositions.push({ x: x, y: y });
+
+            const nodeDiv = document.createElement('div');
+            nodeDiv.className = 'node';
+            nodeDiv.id = `ui-${node.id}`;
+
+            if (node.id === selectedNodeId) {
+                nodeDiv.classList.add('node-selected');
+            }
+
+            nodeDiv.style.left = `${x}px`;
+            nodeDiv.style.top = `${y}px`;
+            nodeDiv.innerText = node.id;
+
+            nodeDiv.onclick = () => showNodeDetails(node);
+            container.appendChild(nodeDiv);
+
+            const trustLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            trustLine.setAttribute('x1', centerX);
+            trustLine.setAttribute('y1', centerY);
+            trustLine.setAttribute('x2', x);
+            trustLine.setAttribute('y2', y);
+            trustLine.setAttribute('stroke', '#f59e0b');
+            trustLine.setAttribute('stroke-width', '1');
+            trustLine.setAttribute('stroke-dasharray', '4 6');
+            trustLine.setAttribute('opacity', '0.4');
+
+            svgTrustLines.appendChild(trustLine);
+        });
+
+        for (let i = 0; i < nodesData.length; i++) {
+            const p1 = nodePositions[i];
+            const p2 = nodePositions[(i + 1) % nodesData.length];
+
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            const normX = dx / distance;
+            const normY = dy / distance;
+
+            const startX = p1.x + normX * nodeRadius;
+            const startY = p1.y + normY * nodeRadius;
+            const endX = p2.x - normX * (nodeRadius + 10);
+            const endY = p2.y - normY * (nodeRadius + 10);
+
+            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            line.setAttribute('x1', startX);
+            line.setAttribute('y1', startY);
+            line.setAttribute('x2', endX);
+            line.setAttribute('y2', endY);
+            line.setAttribute('stroke', '#64748b');
+            line.setAttribute('stroke-width', '2');
+            line.setAttribute('marker-end', 'url(#arrowhead)');
+
+            svgPaths.appendChild(line);
+        }
+    }
+
+    function showNodeDetails(node) {
+        selectedNodeId = node.id;
+
+        document.querySelectorAll('.node').forEach(el => {
+            el.classList.remove('node-selected');
+        });
+
+        const activeNodeEl = document.getElementById(`ui-${node.id}`);
+        if (activeNodeEl) {
+            activeNodeEl.classList.add('node-selected');
+        }
+
+        document.getElementById('node-info-placeholder').style.display = 'none';
+        document.getElementById('node-info-content').style.display = 'block';
+
+        document.getElementById('det-id').innerText = node.id;
+        document.getElementById('det-phase').innerText = node.phase;
+        document.getElementById('det-succ').innerText = node.succ;
+        document.getElementById('det-target').innerText = node.target;
+        document.getElementById('det-hash').innerText = node.hash;
+        document.getElementById('det-keyshare').innerText = node.keyshare;
+
+        log(`Opening metrics for ${node.id}...`);
+    }
+
+    function executeCommand(logMessage, operationText) {
+        log(logMessage);
+
+        const opDisplay = document.getElementById('ui-current-op');
+        opDisplay.innerText = operationText;
+        opDisplay.style.color = '#f59e0b';
+
+        setTimeout(() => {
+            opDisplay.innerText = 'Idle';
+            opDisplay.style.color = '#10b981';
+            log(`[SUCCESS] ${operationText} done.`);
+        }, 5000);
+    }
+
+    function log(message) {
+        const logPanel = document.getElementById('log-container');
+        const time = new Date().toLocaleTimeString('de-DE');
+
+        const div = document.createElement('div');
+        div.innerHTML = `<span class="log-time">[${time}]</span> ${message}`;
+        logPanel.appendChild(div);
+
+        logPanel.scrollTop = logPanel.scrollHeight;
+    }
+
+    setTimeout(() => {
+        drawTopology();
+        log('System initialized. Currently 5 nodes in the ring.');
+        log('Click on a node to see more info.');
+    }, 100);
+
+    window.addEventListener('resize', drawTopology);
+
+</script>
+</body>
+</html>
