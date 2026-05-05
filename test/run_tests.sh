@@ -2,6 +2,15 @@
 
 shopt -s nullglob
 
+if [ "$(uname -s)" = "Darwin" ] && [ -z "$DOCKER_HOST" ] && command -v docker > /dev/null 2>&1; then
+    DOCKER_CONTEXT_HOST=$(docker context inspect --format '{{ (index .Endpoints "docker").Host }}' 2> /dev/null)
+
+    if [ -n "$DOCKER_CONTEXT_HOST" ] && [ "$DOCKER_CONTEXT_HOST" != "unix:///var/run/docker.sock" ]; then
+        export DOCKER_HOST="$DOCKER_CONTEXT_HOST"
+        echo "Using Docker host from active Docker context: $DOCKER_HOST"
+    fi
+fi
+
 # First setup python virtual environment
 VENV_DIR="robotframework"
 REQ_FILE="requirements.txt"
