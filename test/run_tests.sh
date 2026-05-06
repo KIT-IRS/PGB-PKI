@@ -77,14 +77,14 @@ cd ../test/ || return
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
 # start ring startup first to ensure that the ring is up and running
-robot --outputdir "out/${TIMESTAMP}_ring_startup.robot" ring_startup.robot
+robot --outputdir "out/${TIMESTAMP}_ring_startup.robot" 01_ring_startup.robot
 
 count=0
 
 # next run every *.robot file
 for file in *.robot; do
   if [ -f "$file" ]; then
-    if [ "$file" != "ring_startup.robot" ]; then
+    if [ "$file" != "01_ring_startup.robot" ]; then
       count=$((count+1))
       echo "Starting file $count: $file"
 
