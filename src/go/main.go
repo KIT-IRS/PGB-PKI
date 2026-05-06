@@ -251,15 +251,15 @@ func attemptAdmissionJoin(tssHandler *TssServer, nodeName string, entryAddr stri
 	}
 
 	approved, resultErr, finalCertDER, rootCertDER, err := tssHandler.waitForAdmissionResult(admissionID, 15*time.Second)
-		if err != nil {
-			return err
+	if err != nil {
+		return err
+	}
+	if !approved {
+		if resultErr != "" {
+			return fmt.Errorf("%s", resultErr)
 		}
-		if !approved {
-			if resultErr != "" {
-				return fmt.Errorf("%s", resultErr)
-			}
-			return fmt.Errorf("admission request was rejected")
-		}
+		return fmt.Errorf("admission request was rejected")
+	}
 	if len(rootCertDER) == 0 || len(finalCertDER) == 0 {
 		return fmt.Errorf("admission succeeded but no LDevID material was returned")
 	}
