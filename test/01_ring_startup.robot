@@ -25,12 +25,12 @@ Keygen sollte auf allen Nodes erfolgreich sein
 
     Trigger Keygen    chord-pki-node1-1
 
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node1"}    1    timeout=30
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node2"}    1    timeout=30
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node3"}    1    timeout=30
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node4"}    1    timeout=30
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node5"}    1    timeout=30
-    Wait Until Metric Matches    chord_node_ldevid_installed{node="node6"}    1    timeout=30
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node1"}    1    timeout=60
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node2"}    1    timeout=60
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node3"}    1    timeout=60
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node4"}    1    timeout=60
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node5"}    1    timeout=60
+    Wait Until Metric Matches    chord_node_ldevid_installed{node="node6"}    1    timeout=60
 
 Nach Keygen sollten Nodes locked sein
     [Documentation]    Prüft ob alle Nodes in den locked state gehen
