@@ -104,6 +104,8 @@ type controlMessage struct {
 	CandidateNode      string            `json:"candidate_node,omitempty"`
 	EnrollmentCertPEM  []byte            `json:"enrollment_cert_pem,omitempty"`
 	CertDER            []byte            `json:"cert_der,omitempty"`
+	TBSCertificate     []byte            `json:"tbs_certificate,omitempty"`
+	TBSHash            []byte            `json:"tbs_hash,omitempty"`
 	Challenge          []byte            `json:"challenge,omitempty"`
 	ChallengeSignature []byte            `json:"challenge_signature,omitempty"`
 	Identity           string            `json:"identity,omitempty"`
@@ -255,10 +257,11 @@ type TssServer struct {
 	reshareMu      sync.Mutex
 	pendingReshare *reshareState
 
-	admissionMu       sync.Mutex
-	pendingAdmissions map[string]*pendingAdmission
-	admissionTokens   map[string]bool
-	joinPolicy        bool
+	admissionMu          sync.Mutex
+	pendingAdmissions    map[string]*pendingAdmission
+	admissionTokens      map[string]bool
+	authorizedSignatures map[string]signingAuthorization
+	joinPolicy           bool
 }
 
 func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (*grpc.Server, *TssServer) {
@@ -269,16 +272,17 @@ func StartGrpcServer(port string, nodeName string, chordNode *concord.Concord) (
 
 	s := grpc.NewServer()
 	tssServer := &TssServer{
-		nodeName:          nodeName,
-		chordNode:         chordNode,
-		startedAt:         time.Now(),
-		issuedCert:        map[string]bool{},
-		seenWalks:         map[string]time.Time{},
-		pendingAdmissions: map[string]*pendingAdmission{},
-		admissionTokens:   map[string]bool{},
-		resharingActors:   map[string]map[resharingActorRole]*resharingActorState{},
-		resharePreflight:  map[string]*committeeState{},
-		stagedCommittees:  map[string]*stagedReshareState{},
+		nodeName:             nodeName,
+		chordNode:            chordNode,
+		startedAt:            time.Now(),
+		issuedCert:           map[string]bool{},
+		seenWalks:            map[string]time.Time{},
+		pendingAdmissions:    map[string]*pendingAdmission{},
+		admissionTokens:      map[string]bool{},
+		authorizedSignatures: map[string]signingAuthorization{},
+		resharingActors:      map[string]map[resharingActorRole]*resharingActorState{},
+		resharePreflight:     map[string]*committeeState{},
+		stagedCommittees:     map[string]*stagedReshareState{},
 	}
 
 	pb.RegisterTssTransportServer(s, tssServer)

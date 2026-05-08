@@ -9,9 +9,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"log"
+	"math/big"
+	"reflect"
 	"time"
 )
 
@@ -26,6 +31,8 @@ type pendingAdmission struct {
 	TokenID           string
 	LeafPublicKeyDER  []byte
 	LeafSubject       string
+	TBSCertificate    []byte
+	TBSHash           []byte
 	FinalCertDER      []byte
 	RootCertDER       []byte
 	Votes             map[string]bool
@@ -34,6 +41,13 @@ type pendingAdmission struct {
 	Approved          bool
 	ResultError       string
 	ExpiresAt         time.Time
+}
+
+type signingAuthorization struct {
+	AdmissionID string
+	Applicant   string
+	TBSHash     []byte
+	ExpiresAt   time.Time
 }
 
 func (s *TssServer) cleanupExpiredAdmissions(now time.Time) {
@@ -45,6 +59,12 @@ func (s *TssServer) cleanupExpiredAdmissions(now time.Time) {
 			continue
 		}
 		delete(s.pendingAdmissions, id)
+	}
+	for key, auth := range s.authorizedSignatures {
+		if auth.ExpiresAt.IsZero() || auth.ExpiresAt.After(now) {
+			continue
+		}
+		delete(s.authorizedSignatures, key)
 	}
 }
 
@@ -198,6 +218,11 @@ func (s *TssServer) validateAdmissionProof(certPEM []byte, challenge []byte, sig
 	return cert, nil
 }
 
+func hashTBSCertificate(tbsBytes []byte) []byte {
+	sum := sha256.Sum256(tbsBytes)
+	return sum[:]
+}
+
 func (s *TssServer) StartAdmissionReview(applicantNode string, certPEM []byte, challenge []byte, signature []byte, identity string, tokenID string) (string, error) {
 	if !s.admissionRequired() {
 		return "", fmt.Errorf("admission review is only required after lock")
@@ -348,6 +373,12 @@ func (s *TssServer) handleAdmissionComplete(ctrl controlMessage) {
 		F("certificate_valid", true),
 	)
 
+	if err := s.prepareAdmissionSigningMaterial(ctrl.AdmissionID); err != nil {
+		log.Printf("[%s] Admission TBS preparation failed for %s: %v", s.nodeName, ctrl.AdmissionID, err)
+		s.sendAdmissionResult(ctrl.AdmissionID, false, err.Error(), nil, nil)
+		return
+	}
+
 	if err := s.startAdmissionReviewFor(ctrl.AdmissionID); err != nil {
 		log.Printf("[%s] Authorized LDevID pre-issuance review failed for %s: %v", s.nodeName, ctrl.AdmissionID, err)
 		s.sendAdmissionResult(ctrl.AdmissionID, false, err.Error(), nil, nil)
@@ -388,6 +419,8 @@ func (s *TssServer) startAdmissionReviewFor(admissionID string) error {
 		TokenID:            pending.TokenID,
 		LeafPublicKeyDER:   append([]byte(nil), pending.LeafPublicKeyDER...),
 		LeafSubject:        pending.LeafSubject,
+		TBSCertificate:     append([]byte(nil), pending.TBSCertificate...),
+		TBSHash:            append([]byte(nil), pending.TBSHash...),
 	}
 
 	approved, reason := s.evaluateAdmissionReview(ctrl)
@@ -402,6 +435,7 @@ func (s *TssServer) startAdmissionReviewFor(admissionID string) error {
 		return fmt.Errorf("local admission review failed: %s", reason)
 	}
 
+	s.authorizeAdmissionSignature(admissionID, pending.ApplicantNode, pending.TBSCertificate, admissionPendingTTL)
 	s.recordAdmissionVote(admissionID, s.nodeName, approved, reason)
 	s.broadcastAdmissionReview(ctrl)
 	return nil
@@ -434,7 +468,66 @@ func (s *TssServer) evaluateAdmissionReview(ctrl controlMessage) (bool, string) 
 	if cert.Subject.CommonName != "" && ctrl.LeafSubject != cert.Subject.CommonName {
 		return false, fmt.Sprintf("leaf subject mismatch: expected %s, certificate CN is %s", ctrl.LeafSubject, cert.Subject.CommonName)
 	}
+	if approved, reason := s.evaluateAdmissionTBS(ctrl, cert); !approved {
+		return false, reason
+	}
 	return true, ""
+}
+
+func (s *TssServer) evaluateAdmissionTBS(ctrl controlMessage, cert *x509.Certificate) (bool, string) {
+	if len(ctrl.TBSCertificate) == 0 {
+		return false, "TBS certificate is missing"
+	}
+
+	actualHash := hashTBSCertificate(ctrl.TBSCertificate)
+	if len(ctrl.TBSHash) > 0 && !bytes.Equal(actualHash, ctrl.TBSHash) {
+		return false, "TBS hash does not match TBS certificate"
+	}
+
+	tbsCert, err := parseTBSCertificate(ctrl.TBSCertificate)
+	if err != nil {
+		return false, fmt.Sprintf("TBS certificate parsing failed: %v", err)
+	}
+
+	s.mu.RLock()
+	rootCert := s.rootCert
+	s.mu.RUnlock()
+	if rootCert == nil {
+		return false, "root certificate is not available"
+	}
+	if !pkixNameEqual(tbsCert.Issuer, rootCert.Subject) {
+		return false, "TBS issuer does not match current root certificate"
+	}
+	if tbsCert.IsCA {
+		return false, "TBS certificate must not be a CA certificate"
+	}
+	if tbsCert.SignatureAlgorithm != x509.PureEd25519 {
+		return false, "TBS certificate signature algorithm is not PureEd25519"
+	}
+
+	tbsPubKeyDER, err := x509.MarshalPKIXPublicKey(tbsCert.PublicKey)
+	if err != nil {
+		return false, fmt.Sprintf("failed to marshal TBS public key: %v", err)
+	}
+	expectedPubKeyDER, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+	if err != nil {
+		return false, fmt.Sprintf("failed to marshal enrollment public key: %v", err)
+	}
+	if !bytes.Equal(tbsPubKeyDER, expectedPubKeyDER) {
+		return false, "TBS public key does not match enrollment certificate public key"
+	}
+	if !pkixNameEqual(tbsCert.Subject, cert.Subject) {
+		return false, "TBS subject does not match enrollment certificate subject"
+	}
+	if now := time.Now(); now.Before(tbsCert.NotBefore.Add(-1*time.Minute)) || now.After(tbsCert.NotAfter) {
+		return false, "TBS certificate is outside its validity window"
+	}
+
+	return true, ""
+}
+
+func pkixNameEqual(a pkix.Name, b pkix.Name) bool {
+	return reflect.DeepEqual(a.ToRDNSequence(), b.ToRDNSequence())
 }
 
 func (s *TssServer) handleAdmissionReview(ctrl controlMessage) {
@@ -446,6 +539,9 @@ func (s *TssServer) handleAdmissionReview(ctrl controlMessage) {
 		F("certificate_valid", approved),
 		F("reason", reason),
 	)
+	if approved {
+		s.authorizeAdmissionSignature(ctrl.AdmissionID, ctrl.NodeName, ctrl.TBSCertificate, admissionPendingTTL)
+	}
 	vote := controlMessage{
 		AdmissionID: ctrl.AdmissionID,
 		NodeName:    s.nodeName,
@@ -527,6 +623,49 @@ func (s *TssServer) completeAdmissionProof(admissionID string, signature []byte)
 	return pending, nil
 }
 
+func (s *TssServer) prepareAdmissionSigningMaterial(admissionID string) error {
+	s.admissionMu.Lock()
+	pending := s.pendingAdmissions[admissionID]
+	if pending == nil {
+		s.admissionMu.Unlock()
+		return fmt.Errorf("admission %s not found", admissionID)
+	}
+	certPEM := append([]byte(nil), pending.EnrollmentCertPEM...)
+	s.admissionMu.Unlock()
+
+	cert, err := s.verifyEnrollmentCertificate(certPEM)
+	if err != nil {
+		return err
+	}
+
+	template := buildLeafCertificateTemplate(cert.Subject, cert.PublicKey)
+
+	s.mu.RLock()
+	rootCert := s.rootCert
+	s.mu.RUnlock()
+	if rootCert == nil {
+		return fmt.Errorf("root certificate is not available")
+	}
+	template.Issuer = rootCert.Subject
+	template.SignatureAlgorithm = x509.PureEd25519
+
+	tbsBytes, err := s.createTBSBytes(template)
+	if err != nil {
+		return err
+	}
+	tbsHash := hashTBSCertificate(tbsBytes)
+
+	s.admissionMu.Lock()
+	pending = s.pendingAdmissions[admissionID]
+	if pending != nil {
+		pending.TBSCertificate = append([]byte(nil), tbsBytes...)
+		pending.TBSHash = append([]byte(nil), tbsHash...)
+		pending.ExpiresAt = time.Now().Add(admissionPendingTTL)
+	}
+	s.admissionMu.Unlock()
+	return nil
+}
+
 func (s *TssServer) recordAdmissionVote(admissionID string, reviewer string, approved bool, reason string) {
 	s.admissionMu.Lock()
 	defer s.admissionMu.Unlock()
@@ -571,6 +710,49 @@ func (s *TssServer) recordAdmissionVote(admissionID string, reviewer string, app
 			F("reason", reason),
 		)
 	}
+}
+
+func admissionAuthorizationKey(admissionID string, tbsHash []byte) string {
+	return admissionID + ":" + hex.EncodeToString(tbsHash)
+}
+
+func (s *TssServer) authorizeAdmissionSignature(admissionID string, applicant string, tbsBytes []byte, ttl time.Duration) {
+	if admissionID == "" || len(tbsBytes) == 0 {
+		return
+	}
+	tbsHash := hashTBSCertificate(tbsBytes)
+	auth := signingAuthorization{
+		AdmissionID: admissionID,
+		Applicant:   applicant,
+		TBSHash:     append([]byte(nil), tbsHash...),
+		ExpiresAt:   time.Now().Add(ttl),
+	}
+
+	s.admissionMu.Lock()
+	if s.authorizedSignatures == nil {
+		s.authorizedSignatures = map[string]signingAuthorization{}
+	}
+	s.authorizedSignatures[admissionAuthorizationKey(admissionID, tbsHash)] = auth
+	s.admissionMu.Unlock()
+}
+
+func (s *TssServer) hasAdmissionSigningAuthorization(admissionID string, tbsBytes []byte) bool {
+	if admissionID == "" || len(tbsBytes) == 0 {
+		return false
+	}
+	tbsHash := hashTBSCertificate(tbsBytes)
+
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	auth, ok := s.authorizedSignatures[admissionAuthorizationKey(admissionID, tbsHash)]
+	if !ok {
+		return false
+	}
+	if !auth.ExpiresAt.IsZero() && time.Now().After(auth.ExpiresAt) {
+		delete(s.authorizedSignatures, admissionAuthorizationKey(admissionID, tbsHash))
+		return false
+	}
+	return true
 }
 
 func countAdmissionVotes(votes map[string]bool) (approved int, rejected int) {
@@ -743,40 +925,61 @@ func (s *TssServer) sendAdmissionResult(admissionID string, approved bool, reaso
 func (s *TssServer) issueAdmissionLDevID(admissionID string) ([]byte, []byte, error) {
 	s.admissionMu.Lock()
 	pending := s.pendingAdmissions[admissionID]
+	var applicant string
+	var tbsBytes []byte
+	if pending != nil {
+		applicant = pending.ApplicantNode
+		tbsBytes = append([]byte(nil), pending.TBSCertificate...)
+	}
 	s.admissionMu.Unlock()
 	if pending == nil {
 		return nil, nil, fmt.Errorf("admission %s not found", admissionID)
 	}
 
-	cert, err := s.verifyEnrollmentCertificate(pending.EnrollmentCertPEM)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	template := buildLeafCertificateTemplate(cert.Subject, cert.PublicKey)
-
 	s.mu.RLock()
-	rootCert := s.rootCert
 	rootDER := append([]byte(nil), s.rootCertDER...)
 	s.mu.RUnlock()
-	if rootCert == nil {
-		return nil, nil, fmt.Errorf("root certificate is not available")
+
+	if len(tbsBytes) == 0 {
+		return nil, nil, fmt.Errorf("admission %s has no reviewed TBS certificate", admissionID)
 	}
 
-	template.Issuer = rootCert.Subject
-	template.SignatureAlgorithm = x509.PureEd25519
-
-	tbsBytes, err := s.createTBSBytes(template)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	finalCertDER, err := s.signCertificate(pending.ApplicantNode, tbsBytes)
+	finalCertDER, err := s.signAdmissionCertificate(admissionID, applicant, tbsBytes)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	return finalCertDER, rootDER, nil
+}
+
+func parseTBSCertificate(tbsBytes []byte) (*x509.Certificate, error) {
+	type certificate struct {
+		Raw                asn1.RawContent
+		TBSCertificate     asn1.RawValue
+		SignatureAlgorithm pkix.AlgorithmIdentifier
+		SignatureValue     asn1.BitString
+	}
+
+	wrapped := certificate{
+		TBSCertificate: asn1.RawValue{FullBytes: tbsBytes},
+		SignatureAlgorithm: pkix.AlgorithmIdentifier{
+			Algorithm: asn1.ObjectIdentifier{1, 3, 101, 112},
+		},
+		SignatureValue: asn1.BitString{Bytes: make([]byte, ed25519.SignatureSize), BitLength: ed25519.SignatureSize * 8},
+	}
+
+	derBytes, err := asn1.Marshal(wrapped)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(derBytes)
+	if err != nil {
+		return nil, err
+	}
+	if cert.SerialNumber == nil || cert.SerialNumber.Cmp(big.NewInt(0)) <= 0 {
+		return nil, fmt.Errorf("TBS certificate serial number is invalid")
+	}
+	return cert, nil
 }
 
 func firstAdmissionRejectionReason(reasons map[string]string) string {
