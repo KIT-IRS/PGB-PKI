@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: chord-pki-nodes
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names:
+          - 'chord-ring-node' # Entspricht dem Network Alias
+        type: 'A'
+        port: 9090

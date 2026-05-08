@@ -5,13 +5,16 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /app/p2p-node .
+RUN CGO_ENABLED=0 GOOS=linux go build -o /app/p2p-node ./src/go/
 
 FROM alpine:latest
 WORKDIR /root/
 
 COPY --from=builder /app/p2p-node .
+COPY demo/smartcard-root-ca /etc/chord-pki/smartcard-root-ca
 
 RUN chmod +x ./p2p-node
+
+EXPOSE 7946 9090
 
 ENTRYPOINT ["./p2p-node"]

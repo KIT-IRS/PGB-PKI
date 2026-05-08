@@ -25,7 +25,6 @@
 
 
 # Fortran module files
-*.mod
 *.smod
 
 # Compiled Static libraries
@@ -58,6 +57,7 @@ cmake-build-debug/
 *.log 
 *.bak 
 *.swp 
+*.srl
 
 # vcpkg
 vcpkg_installed/
@@ -71,3 +71,11 @@ Testing/
 
 .DS_Store/
 .idea/
+
+# Go
+chord-pki
+.gocache/
+
+# testing
+test/robotframework/
+test/out/

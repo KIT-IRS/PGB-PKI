@@ -1,0 +1,79 @@
+@startuml
+title Threshold Key Resharing After Lock with Ringwalk Discovery and LDevID Eligibility Review
+
+actor "Operator" as Operator
+participant "Reshare Starter" as Starter
+participant "Chord Ring" as Ring
+participant "Candidate Nodes" as Candidates
+participant "Old Shareholder Committee" as OldCommittee
+participant "New Target Committee" as NewCommittee
+participant "Eligibility Review" as Review
+participant "Approved New Epoch" as NewEpoch
+
+== 1. Manual Trigger ==
+Operator -> Starter : docker kill -s HUP <container>
+Starter -> Starter : Trigger resharing discovery
+
+== 2. Ringwalk Discovery ==
+Starter -> Ring : Start reshare ringwalk
+Ring -> Candidates : Forward ringwalk clockwise
+Candidates -> Candidates : If node believes it is eligible,\nadd node name and address as candidate
+Candidates --> Starter : Completed candidate snapshot
+
+note over Starter,Candidates
+The ringwalk is only for discovery.
+It does not authorize a node to receive a key share.
+end note
+
+== 3. Candidate Review Preparation ==
+Starter -> Starter : Build candidate list from ringwalk result
+Starter -> Starter : Propose new threshold for the next epoch
+Starter -> OldCommittee : Send candidate list + proposed threshold\nfor eligibility review
+
+== 4. Eligibility Checks ==
+loop For each candidate on the list
+  OldCommittee -> Review : Verify candidate LDevID
+  Review -> Review : Check certificate chain\nagainst current chord-root-ca.crt
+  Review -> Review : Check validity period and identity binding
+  OldCommittee -> Candidates : Send fresh challenge
+  Candidates --> OldCommittee : Return challenge signature
+  Review -> Review : Verify proof of possession\nfor the LDevID private key
+end
+
+== 5. Review Decision ==
+OldCommittee -> OldCommittee : Vote on full target set\nand the proposed threshold
+
+alt Enough old shareholders approve
+  Starter -> Starter : Finalize approved participant set
+  Starter -> NewEpoch : Publish old committee,\napproved new committee and final threshold
+
+  note over OldCommittee,NewCommittee
+  A node that is only in the new target committee
+  may receive a share in this resharing round,
+  but it does not authorize the resharing as an old shareholder.
+  end note
+
+  == 6. Reshare ==
+  Starter -> OldCommittee : Start key resharing\nfrom old shareholder set
+  Starter -> NewCommittee : Start key resharing\ninto approved new set
+  OldCommittee -> NewEpoch : Execute resharing as current\nauthorized share holders
+  NewCommittee -> NewEpoch : Participate as members of the\nnew target set and receive new shares
+  NewEpoch -> NewEpoch : Stage reshared outputs\nfor the approved participant set
+
+  == 7. Activation ==
+  Operator -> Starter : docker kill -s QUIT <container>
+  Starter -> NewEpoch : Trigger activation of newest staged session
+  NewEpoch --> NewCommittee : Nodes in approved set promote staged share\ninto active signing state
+  NewEpoch --> OldCommittee : Old-only nodes retire local active share
+  Starter -> NewEpoch : Mark approved committee active
+else Review rejected or quorum not reached
+  Starter -> Starter : Abort resharing
+end
+
+note over OldCommittee,NewEpoch
+Only nodes that passed LDevID validation and
+proof-of-possession checks may receive a new key share.
+The threshold may be recomputed for the new participant count.
+end note
+
+@enduml
