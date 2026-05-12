@@ -1,0 +1,62 @@
+@startuml
+title Post-Lock Join with Enrollment Certificate and Threshold-Issued LDevID
+
+actor "Operator (Office)" as Office
+participant "New Device" as Device
+participant "Enrollment PKI / Smartcard Root CA" as EnrollmentPKI
+actor "Operator (Factory)" as Factory
+participant "Cluster Entry Node" as Entry
+participant "Threshold Reviewers" as Reviewers
+participant "Threshold Signers" as Signers
+
+== 1. Office Preparation ==
+Office -> Device : Generate fresh device key pair
+Office -> EnrollmentPKI : Request enrollment certificate for device public key
+EnrollmentPKI -> EnrollmentPKI : Issue short-lived enrollment certificate\ncontaining device identity and public key
+EnrollmentPKI --> Office : Enrollment certificate
+Office -> Device : Provision private key + enrollment certificate
+
+== 2. Cluster State ==
+note over Entry,Signers
+The cluster is already locked.
+Free join is no longer allowed.
+Admission is a separate step from later resharing.
+end note
+
+== 3. Initial Post-Lock Contact ==
+Factory -> Device : Connect device in factory network
+Device -> Entry : Start post-lock admission\npresent enrollment certificate
+
+== 4. Entry Node Challenge ==
+Entry -> Entry : Validate enrollment certificate\nagainst smartcard-root-ca
+Entry -> Entry : Create fresh challenge
+Entry --> Device : admission_id + challenge
+
+== 5. Proof of Key Possession ==
+Device -> Device : Sign challenge with device private key
+Device -> Entry : Return challenge signature
+
+== 6. Pre-Issuance Review ==
+Entry -> Entry : Verify challenge response
+Entry -> Entry : Derive internal leaf inputs from\nverified enrollment certificate:\n- subject / identity\n- public key
+Entry -> Reviewers : Forward enrollment certificate,\nchallenge, response,\nleaf subject and leaf public key
+Reviewers -> Reviewers : Independently verify:\n- certificate chain to smartcard-root-ca\n- validity period\n- challenge/response\n- token_id unused\n- leaf public key matches enrollment cert\n- leaf subject matches enrollment identity
+
+alt Enough reviewers approve
+  == 7. Internal Threshold Issuance ==
+  Entry -> Signers : Start threshold signing session\nfor internal LDevID
+  Signers --> Entry : Threshold signature shares
+  Entry -> Entry : Assemble final internal LDevID
+
+  == 8. Delivery ==
+  Entry --> Device : Return cluster root CA + LDevID
+  Device -> Device : Install chord-root-ca.crt\nand LDevID
+
+  == 9. Ring Join ==
+  Device -> Entry : Perform normal Chord join
+  Entry --> Device : Join accepted
+else Review failed or issuance failed
+  Entry --> Device : Join denied
+end
+
+@enduml
