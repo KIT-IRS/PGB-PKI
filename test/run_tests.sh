@@ -2,6 +2,10 @@
 
 shopt -s nullglob
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT" || exit 1
+
 if [ "$(uname -s)" = "Darwin" ] && [ -z "$DOCKER_HOST" ] && command -v docker > /dev/null 2>&1; then
     DOCKER_CONTEXT_HOST=$(docker context inspect --format '{{ (index .Endpoints "docker").Host }}' 2> /dev/null)
 
@@ -13,7 +17,7 @@ fi
 
 # First setup python virtual environment
 VENV_DIR="robotframework"
-REQ_FILE="requirements.txt"
+REQ_FILE="$SCRIPT_DIR/requirements.txt"
 
 if [ ! -d "$VENV_DIR" ]; then
     echo "Virtual env '$VENV_DIR' not found. Creating..."
@@ -69,26 +73,24 @@ if [ "$EXTERNAL_DOCKER" = false ]; then
     docker compose up -d --build --wait
 fi
 
-# used to generate new enrollment certs for testing purposes
-cd ../scripts/ || return
-./generate_enrollment_cert.sh node7
-cd ../test/ || return
+"$REPO_ROOT/scripts/generate_enrollment_cert.sh" node7
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
 # start ring startup first to ensure that the ring is up and running
-robot --outputdir "out/${TIMESTAMP}_ring_startup.robot" 01_ring_startup.robot
+robot --outputdir "$SCRIPT_DIR/out/${TIMESTAMP}_ring_startup.robot" "$SCRIPT_DIR/01_ring_startup.robot"
 
 count=0
 
 # next run every *.robot file
-for file in *.robot; do
+for file in "$SCRIPT_DIR"/*.robot; do
   if [ -f "$file" ]; then
-    if [ "$file" != "01_ring_startup.robot" ]; then
+    file_name="$(basename "$file")"
+    if [ "$file_name" != "01_ring_startup.robot" ]; then
       count=$((count+1))
-      echo "Starting file $count: $file"
+      echo "Starting file $count: $file_name"
 
-      OUTPUT_DIR="out/${TIMESTAMP}_${file%.robot}"
+      OUTPUT_DIR="$SCRIPT_DIR/out/${TIMESTAMP}_${file_name%.robot}"
 
       robot --outputdir "$OUTPUT_DIR" "$file"
     fi

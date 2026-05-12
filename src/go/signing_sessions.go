@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 	"time"
 
 	pb "chord-pki/mpc"
@@ -17,6 +18,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
+
+const admissionSigningSessionPrefix = "sign-admission:"
 
 func (s *TssServer) waitForTargetParty(sessionID string, timeout time.Duration) tss.Party {
 	deadline := time.Now().Add(timeout)
@@ -61,6 +64,9 @@ func (s *TssServer) StartSigning(ctx context.Context, req *pb.InternalSignReques
 
 	if saveData == nil {
 		return nil, fmt.Errorf("keygen has not finished yet")
+	}
+	if err := s.ensureSigningRequestAuthorized(req.SessionId, req.DataToSign); err != nil {
+		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
 	}
 	if !s.tryBeginSigningSession(req.SessionId, nil) {
 		return nil, status.Errorf(codes.ResourceExhausted, "node %s is busy with signing session %s", s.nodeName, s.currentSigningSession())
@@ -129,6 +135,16 @@ func (s *TssServer) RequestSignature(ctx context.Context, req *pb.SignRequest) (
 func (s *TssServer) signCertificate(requester string, tbsBytes []byte) ([]byte, error) {
 	sessionID := fmt.Sprintf("sign-%s-%d", requester, time.Now().UnixNano())
 	participants := s.selectSigningParticipants()
+	return s.signCertificateWithSession(sessionID, requester, participants, tbsBytes)
+}
+
+func (s *TssServer) signAdmissionCertificate(admissionID string, requester string, tbsBytes []byte) ([]byte, error) {
+	sessionID := fmt.Sprintf("%s%s:%s:%d", admissionSigningSessionPrefix, admissionID, requester, time.Now().UnixNano())
+	participants := s.selectAdmissionSigningParticipants(admissionID)
+	return s.signCertificateWithSession(sessionID, requester, participants, tbsBytes)
+}
+
+func (s *TssServer) signCertificateWithSession(sessionID string, requester string, participants []string, tbsBytes []byte) ([]byte, error) {
 	if len(participants) == 0 {
 		return nil, fmt.Errorf("no signing participants available")
 	}
@@ -156,6 +172,9 @@ func (s *TssServer) runThresholdSignature(sessionID string, participants []strin
 
 	if saveData == nil {
 		return nil, fmt.Errorf("keygen has not completed")
+	}
+	if err := s.ensureSigningRequestAuthorized(sessionID, msgBytes); err != nil {
+		return nil, err
 	}
 
 	for _, p := range participants {
@@ -249,6 +268,75 @@ func (s *TssServer) selectSigningParticipants() []string {
 
 	sort.Strings(selected)
 	return selected
+}
+
+func (s *TssServer) selectAdmissionSigningParticipants(admissionID string) []string {
+	s.admissionMu.Lock()
+	pending := s.pendingAdmissions[admissionID]
+	approvedReviewers := make([]string, 0)
+	if pending != nil {
+		for reviewer, approved := range pending.Votes {
+			if approved {
+				approvedReviewers = append(approvedReviewers, reviewer)
+			}
+		}
+	}
+	s.admissionMu.Unlock()
+
+	sort.Strings(approvedReviewers)
+	required := requiredSigners(len(s.getParticipants()))
+	if len(approvedReviewers) < required {
+		return nil
+	}
+
+	selected := make([]string, 0, required)
+	if containsString(approvedReviewers, s.nodeName) {
+		selected = append(selected, s.nodeName)
+	}
+
+	others := make([]string, 0, len(approvedReviewers))
+	for _, reviewer := range approvedReviewers {
+		if reviewer != s.nodeName {
+			others = append(others, reviewer)
+		}
+	}
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(others), func(i, j int) {
+		others[i], others[j] = others[j], others[i]
+	})
+
+	for _, reviewer := range others {
+		if len(selected) == required {
+			break
+		}
+		selected = append(selected, reviewer)
+	}
+	sort.Strings(selected)
+	return selected
+}
+
+func (s *TssServer) ensureSigningRequestAuthorized(sessionID string, dataToSign []byte) error {
+	admissionID, ok := admissionIDFromSigningSession(sessionID)
+	if !ok {
+		return nil
+	}
+	if s.hasAdmissionSigningAuthorization(admissionID, dataToSign) {
+		return nil
+	}
+	return fmt.Errorf("admission signing session %s is not locally authorized for these TBS bytes", admissionID)
+}
+
+func admissionIDFromSigningSession(sessionID string) (string, bool) {
+	if !strings.HasPrefix(sessionID, admissionSigningSessionPrefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(sessionID, admissionSigningSessionPrefix)
+	parts := strings.SplitN(rest, ":", 2)
+	if len(parts) == 0 || parts[0] == "" {
+		return "", false
+	}
+	return parts[0], true
 }
 
 func (s *TssServer) getParticipants() []string {
