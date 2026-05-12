@@ -5,8 +5,8 @@ Library    ChordDockerLibrary.py    prometheus_url=http://localhost:9091
 #Suite Teardown    Stop Ring
 
 *** Test Cases ***
-Alle Nodes treten dem Ring bei
-    [Documentation]    Prüft ob alle Nodes dem Ring beigetreten sind
+All Nodes Join The Ring
+    [Documentation]    Verifies that all 5 nodes have joined the ring.
 
     Wait Until Metric Matches    chord_node_ring_member{node="node1"}    1    timeout=20
     Wait Until Metric Matches    chord_node_ring_member{node="node2"}    1    timeout=20
@@ -14,14 +14,14 @@ Alle Nodes treten dem Ring bei
     Wait Until Metric Matches    chord_node_ring_member{node="node4"}    1    timeout=20
     Wait Until Metric Matches    chord_node_ring_member{node="node5"}    1    timeout=20
 
-Node join ohne Zertifikat
-    [Documentation]    Prüft ob ein neuer Node ohne Zertifikat beitreten kann
+Node Joins Without Certificate
+    [Documentation]    Verifies that a new node can join without a certificate.
 
     Join Node Without Certificate    node6
     Wait Until Metric Matches    chord_node_ring_member{node="node6"}    1    timeout=60
 
-Keygen sollte auf allen Nodes erfolgreich sein
-    [Documentation]    Prüft ob Keygen gestartet wird und die LDevIDs generiert werden.
+Keygen Should Succeed On All Nodes
+    [Documentation]    Verifies that key generation starts and LDevIDs are generated.
 
     Trigger Keygen    chord-pki-node1-1
 
@@ -32,8 +32,8 @@ Keygen sollte auf allen Nodes erfolgreich sein
     Wait Until Metric Matches    chord_node_ldevid_installed{node="node5"}    1    timeout=60
     Wait Until Metric Matches    chord_node_ldevid_installed{node="node6"}    1    timeout=60
 
-Nach Keygen sollten Nodes locked sein
-    [Documentation]    Prüft ob alle Nodes in den locked state gehen
+Nodes Should Be Locked After Keygen
+    [Documentation]    Verifies that all nodes enter the locked state.
 
     Wait Until Metric Matches    chord_node_locked{node="node1"}    1    timeout=30
     Wait Until Metric Matches    chord_node_locked{node="node2"}    1    timeout=30
